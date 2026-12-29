@@ -39,7 +39,13 @@ _run_sqlite_migrations()
 
 app = FastAPI(title="MONO — Personal Productivity OS", version="1.0.0")
 
-_cors_origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
+_cors_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://mono.abhishek07.duckdns.org",
+    "https://mono-os-three.vercel.app",
+    "https://mono-os-abhishekgowtam102007-7827s-projects.vercel.app",
+]
 import os as _os
 if _os.environ.get("VERCEL_URL"):
     _cors_origins.append(f"https://{_os.environ['VERCEL_URL']}")
@@ -49,7 +55,6 @@ if _os.environ.get("FRONTEND_ORIGIN"):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
-    allow_origin_regex=r"^https://.*\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -60,22 +65,25 @@ app.add_middleware(
 async def enforce_google_auth(request: Request, call_next):
     path = request.url.path
     if (
-        request.method == "OPTIONS"
-        or not path.startswith("/api/")
-        or path == "/api/health"
-        or path.startswith("/api/auth/")
+        request.method != "OPTIONS"
+        and path.startswith("/api/")
+        and path != "/api/health"
+        and not path.startswith("/api/auth/")
     ):
-        return await call_next(request)
+        db = SessionLocal()
+        try:
+            user = auth.get_current_user_optional(request, db)
+        finally:
+            db.close()
 
-    db = SessionLocal()
-    try:
-        user = auth.get_current_user_optional(request, db)
-    finally:
-        db.close()
+        if not user:
+            return JSONResponse(status_code=401, content={"detail": "Authentication required."})
 
-    if not user:
-        return JSONResponse(status_code=401, content={"detail": "Authentication required."})
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
 
 
 # ==================== GOOGLE AUTH ====================
@@ -85,7 +93,7 @@ def get_auth_status(request: Request, db: Session = Depends(get_db)):
     return schemas.AuthStatusOut(
         authenticated=bool(user),
         google_client_id=auth.get_google_client_id(),
-        allowed_email=auth.ALLOWED_EMAIL,
+        allowed_email=auth.ALLOWED_EMAIL if user else "",
         user=schemas.AuthUserOut(**user) if user else None,
     )
 
