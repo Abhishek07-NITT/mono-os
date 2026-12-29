@@ -9,9 +9,11 @@ raw_url = (
     or default_sqlite
 ).strip()
 
-# Normalize legacy postgres:// URLs for SQLAlchemy 2.x
+# Normalize Postgres URLs to use psycopg v3 driver cleanly on Vercel/Neon
 if raw_url.startswith("postgres://"):
-    raw_url = raw_url.replace("postgres://", "postgresql://", 1)
+    raw_url = raw_url.replace("postgres://", "postgresql+psycopg://", 1)
+elif raw_url.startswith("postgresql://"):
+    raw_url = raw_url.replace("postgresql://", "postgresql+psycopg://", 1)
 
 IS_SQLITE = raw_url.startswith("sqlite:")
 

@@ -6,4 +6,4 @@ google-genai>=3.8.0
 google-auth
 requests
 python-dotenv
-psycopg2-binary
+psycopg[binary]
