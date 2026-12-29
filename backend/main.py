@@ -862,11 +862,15 @@ def chat_with_ai(payload: schemas.ChatRequest, db: Session = Depends(get_db)):
 
 
 # ==================== STATIC FRONTEND (VERCEL / PRODUCTION) ====================
-_PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
+_PUBLIC_DIR = Path(__file__).resolve().parent / "static"
 if _PUBLIC_DIR.is_dir():
     _ASSETS_DIR = _PUBLIC_DIR / "assets"
     if _ASSETS_DIR.is_dir():
         app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="assets")
+
+    @app.get("/")
+    def serve_root():
+        return FileResponse(str(_PUBLIC_DIR / "index.html"))
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):

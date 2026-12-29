@@ -6,6 +6,7 @@ backend/__pycache__/
 frontend/node_modules/
 frontend/dist/
 public/
+backend/static/
 
 # Local secrets & local SQLite database
 backend/.env
