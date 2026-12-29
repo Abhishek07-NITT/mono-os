@@ -1,0 +1,16 @@
+# Dependencies & environments
+backend/.venv/
+backend/__pycache__/
+**/__pycache__/
+*.pyc
+frontend/node_modules/
+frontend/dist/
+
+# Local secrets & local SQLite database
+backend/.env
+.env
+.env.local
+backend/*.db
+*.db
+.mono.pids
+.vercel
