@@ -6,7 +6,8 @@ from typing import List, Optional
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -858,3 +859,20 @@ def chat_with_ai(payload: schemas.ChatRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"AI request failed: {exc}")
+
+
+# ==================== STATIC FRONTEND (VERCEL / PRODUCTION) ====================
+_PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
+if _PUBLIC_DIR.is_dir():
+    _ASSETS_DIR = _PUBLIC_DIR / "assets"
+    if _ASSETS_DIR.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = _PUBLIC_DIR / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(str(candidate))
+        return FileResponse(str(_PUBLIC_DIR / "index.html"))
