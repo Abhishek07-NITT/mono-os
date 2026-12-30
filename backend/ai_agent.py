@@ -118,7 +118,7 @@ def build_compact_snapshot(db: Session) -> Dict[str, Any]:
         db.query(models.CalendarEvent)
         .filter(models.CalendarEvent.date >= (date.today() - timedelta(days=7)).isoformat())
         .order_by(models.CalendarEvent.date.asc(), models.CalendarEvent.start_time.asc())
-        .limit(40)
+        .limit(100)
         .all()
     )
     tds = (

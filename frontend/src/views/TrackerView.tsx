@@ -14,10 +14,11 @@ import { DateInput } from '../components/DateInput';
 import type { DailyLog, Habit, HabitLog } from '../types';
 import {
   addDays,
+  buildMonthGrid,
   formatDDMM,
   formatDDMMYYYY,
+  formatMonthYear,
   formatReadableDate,
-  getLastNDays,
   getWeekMonToSun,
   todayISO,
 } from '../utils/dates';
@@ -38,8 +39,11 @@ export function TrackerView({
   onRefresh,
 }: TrackerViewProps) {
   const today = todayISO();
+  const now = new Date();
   const [selectedDate, setSelectedDate] = useState(today);
   const [weekAnchor, setWeekAnchor] = useState(today);
+  const [calYear, setCalYear] = useState(now.getFullYear());
+  const [calMonth, setCalMonth] = useState(now.getMonth());
   const [newHabitName, setNewHabitName] = useState('');
   const [showArchived, setShowArchived] = useState(false);
 
@@ -53,7 +57,16 @@ export function TrackerView({
   );
 
   const weekDays = useMemo(() => getWeekMonToSun(weekAnchor), [weekAnchor]);
-  const last28 = useMemo(() => getLastNDays(28, today), [today]);
+  const monthCells = useMemo(
+    () => buildMonthGrid(calYear, calMonth),
+    [calYear, calMonth]
+  );
+
+  const shiftCalMonth = (delta: number) => {
+    const d = new Date(calYear, calMonth + delta, 1);
+    setCalYear(d.getFullYear());
+    setCalMonth(d.getMonth());
+  };
 
   const completedSet = useMemo(() => {
     const s = new Set<string>();
@@ -170,9 +183,15 @@ export function TrackerView({
           </label>
           <DateInput
             value={selectedDate}
-            max={today}
             required
-            onChange={setSelectedDate}
+            onChange={(iso) => {
+              setSelectedDate(iso);
+              if (iso) {
+                setCalYear(Number(iso.slice(0, 4)));
+                setCalMonth(Number(iso.slice(5, 7)) - 1);
+                setWeekAnchor(iso);
+              }
+            }}
             ariaLabel="Check-in date"
             className="w-36"
           />
@@ -203,16 +222,16 @@ export function TrackerView({
                 type="button"
                 onClick={() => setWeekAnchor(today)}
                 disabled={isCurrentWeek}
-                className="border border-[var(--border)] px-2 py-0.5 text-[11px] font-mono-num hover:border-[var(--border-strong)] disabled:opacity-45 cursor-pointer"
+                title="Jump to current week"
+                className="border border-[var(--border)] px-2 py-0.5 text-[11px] font-mono-num hover:border-[var(--border-strong)] disabled:opacity-75 cursor-pointer"
               >
-                {formatDDMM(weekDays[0])} – {formatDDMM(weekDays[6])}
+                {formatDDMMYYYY(weekDays[0])} – {formatDDMMYYYY(weekDays[6])}
               </button>
               <button
                 type="button"
                 onClick={() => setWeekAnchor((a) => addDays(a, 7))}
-                disabled={isCurrentWeek}
                 aria-label="Next week"
-                className="border border-[var(--border)] p-1 hover:border-[var(--border-strong)] disabled:opacity-30 cursor-pointer"
+                className="border border-[var(--border)] p-1 hover:border-[var(--border-strong)] cursor-pointer"
               >
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
@@ -276,20 +295,16 @@ export function TrackerView({
                     <td className="py-3 px-4 text-sm font-medium">{h.name}</td>
                     {weekDays.map((d) => {
                       const done = completedSet.has(`${h.id}:${d}`);
-                      const isFuture = d > today;
                       return (
                         <td key={d} className="py-2 px-2 text-center">
                           <button
                             type="button"
-                            disabled={isFuture}
                             onClick={() => handleToggle(h.id, d)}
                             aria-label={`${h.name} on ${formatDDMMYYYY(d)}`}
-                            className={`w-7 h-7 mx-auto border flex items-center justify-center transition-colors ${
-                              isFuture
-                                ? 'border-[var(--border)] opacity-25 cursor-not-allowed'
-                                : done
-                                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] cursor-pointer'
-                                  : 'border-[var(--border)] hover:border-[var(--border-strong)] cursor-pointer'
+                            className={`w-7 h-7 mx-auto border flex items-center justify-center transition-colors cursor-pointer ${
+                              done
+                                ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                                : 'border-[var(--border)] hover:border-[var(--border-strong)]'
                             }`}
                           >
                             {done && <Check className="w-3.5 h-3.5" />}
@@ -363,21 +378,56 @@ export function TrackerView({
         )}
       </section>
 
-      {/* Bottom 2-col: 28-Day Monochrome Heatmap + Daily Check-in */}
+      {/* Bottom 2-col: Multi-Year Consistency Calendar + Daily Check-in */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* 28-Day Consistency Heatmap (preserves archived habit history!) */}
+        {/* Multi-Year Monthly Consistency Heatmap (preserves archived habit history across all years!) */}
         <section className="lg:col-span-5 border border-[var(--border)] bg-[var(--bg)] p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-wider">
-              28-Day Consistency
-            </h2>
-            <span className="font-mono-num text-[10px] text-[var(--fg-muted)]">
-              Click a day to inspect
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold uppercase tracking-wider">
+                Consistency · {formatMonthYear(calYear, calMonth)}
+              </h2>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => shiftCalMonth(-1)}
+                aria-label="Previous month"
+                className="border border-[var(--border)] p-1 hover:border-[var(--border-strong)] cursor-pointer"
+              >
+                <ChevronLeft className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const d = new Date();
+                  setCalYear(d.getFullYear());
+                  setCalMonth(d.getMonth());
+                }}
+                className="border border-[var(--border)] px-1.5 py-0.5 font-mono-num text-[10px] hover:border-[var(--border-strong)] cursor-pointer"
+              >
+                Now
+              </button>
+              <button
+                type="button"
+                onClick={() => shiftCalMonth(1)}
+                aria-label="Next month"
+                className="border border-[var(--border)] p-1 hover:border-[var(--border-strong)] cursor-pointer"
+              >
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-7 gap-2">
-            {last28.map((d) => {
+          <div className="grid grid-cols-7 gap-1.5 text-center font-mono-num text-[9px] uppercase text-[var(--fg-muted)]">
+            {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((w) => (
+              <div key={w}>{w}</div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-7 gap-1.5">
+            {monthCells.map((d) => {
+              const inMonth = Number(d.slice(5, 7)) - 1 === calMonth;
               const count = completedCountByDate.get(d) ?? 0;
               const denom = Math.max(activeHabits.length, count, 1);
               const ratio = count / denom;
@@ -388,13 +438,16 @@ export function TrackerView({
                 <button
                   key={d}
                   type="button"
-                  onClick={() => setSelectedDate(d)}
+                  onClick={() => {
+                    setSelectedDate(d);
+                    setWeekAnchor(d);
+                  }}
                   title={`${formatDDMMYYYY(d)}: ${count} habit${count === 1 ? '' : 's'} completed`}
                   className={`aspect-square border flex flex-col items-center justify-center cursor-pointer transition-transform ${
                     isSelected
                       ? 'border-[var(--border-strong)] ring-1 ring-[var(--border-strong)]'
                       : 'border-[var(--border)]'
-                  }`}
+                  } ${!inMonth ? 'opacity-35' : ''}`}
                   style={{
                     backgroundColor: `color-mix(in srgb, var(--accent) ${Math.round(
                       opacity * 100
@@ -402,7 +455,7 @@ export function TrackerView({
                     color: opacity > 0.5 ? 'var(--accent-fg)' : 'var(--fg)',
                   }}
                 >
-                  <span className="font-mono-num text-[10px]">{d.slice(8)}</span>
+                  <span className="font-mono-num text-[10px]">{Number(d.slice(8))}</span>
                 </button>
               );
             })}
