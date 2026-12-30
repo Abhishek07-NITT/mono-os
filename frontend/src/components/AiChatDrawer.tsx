@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   KeyRound,
+  Mic,
   RotateCcw,
   Send,
+  Square,
   X,
   XCircle,
 } from 'lucide-react';
@@ -59,10 +61,16 @@ export function AiChatDrawer({
   const [messages, setMessages] = useState<ChatMessage[]>(loadStoredMessages);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [recordSecs, setRecordSecs] = useState(0);
   const [interactionId, setInteractionId] = useState<string | null>(
     loadStoredInteractionId
   );
   const bottomRef = useRef<HTMLDivElement>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     try {
@@ -149,6 +157,135 @@ export function AiChatDrawer({
       setSending(false);
     }
   };
+
+  const stopRecordingTimer = () => {
+    if (recordTimerRef.current) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+  };
+
+  const toggleVoiceRecording = async () => {
+    if (transcribing || sending) return;
+
+    if (recording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecording(false);
+      stopRecordingTimer();
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `e-${Date.now()}`,
+          role: 'error',
+          text: 'Microphone recording is not supported in this browser.',
+        },
+      ]);
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : MediaRecorder.isTypeSupported('audio/mp4')
+            ? 'audio/mp4'
+            : '';
+
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        stopRecordingTimer();
+        setRecordSecs(0);
+
+        const mime = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: mime });
+        if (blob.size < 200) return;
+
+        setTranscribing(true);
+        try {
+          const base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              const result = String(reader.result || '');
+              const idx = result.indexOf(',');
+              resolve(idx >= 0 ? result.slice(idx + 1) : result);
+            };
+            reader.onerror = () => reject(new Error('Failed to read audio'));
+            reader.readAsDataURL(blob);
+          });
+
+          const res = await api.transcribeAudio(base64, mime);
+          const spoken = res.text.trim();
+          if (spoken) {
+            await sendPrompt(spoken);
+          } else {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `e-${Date.now()}`,
+                role: 'error',
+                text: 'No speech detected. Try speaking a bit closer to the mic.',
+              },
+            ]);
+          }
+        } catch (err) {
+          let detail = err instanceof Error ? err.message : 'Transcription failed';
+          try {
+            const parsed = JSON.parse(detail);
+            if (parsed.detail) detail = parsed.detail;
+          } catch {
+            // plain text
+          }
+          setMessages((prev) => [
+            ...prev,
+            { id: `e-${Date.now()}`, role: 'error', text: detail },
+          ]);
+        } finally {
+          setTranscribing(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+      setRecordSecs(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSecs((s) => s + 1);
+      }, 1000);
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `e-${Date.now()}`,
+          role: 'error',
+          text: 'Microphone permission denied. Allow mic access in your browser to use voice chat.',
+        },
+      ]);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopRecordingTimer();
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+    };
+  }, []);
 
   if (!open) return null;
 
@@ -271,9 +408,9 @@ export function AiChatDrawer({
           ))
         )}
 
-        {sending && (
+        {(sending || transcribing) && (
           <div className="font-mono-num text-[11px] text-[var(--fg-muted)] animate-pulse">
-            Executing...
+            {transcribing ? 'Transcribing voice...' : 'Executing...'}
           </div>
         )}
         <div ref={bottomRef} />
@@ -287,7 +424,18 @@ export function AiChatDrawer({
         }}
         className="border-t border-[var(--border)] p-3 bg-[var(--surface)] shrink-0"
       >
-        <div className="flex items-end gap-2 border border-[var(--border-strong)] bg-[var(--bg)] p-2">
+        {recording && (
+          <div className="mb-2 flex items-center justify-between border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1.5 font-mono-num text-[11px]">
+            <span className="flex items-center gap-2">
+              <span className="w-2 h-2 bg-[var(--accent)] animate-pulse inline-block" />
+              Listening... {Math.floor(recordSecs / 60)}:
+              {String(recordSecs % 60).padStart(2, '0')}
+            </span>
+            <span className="text-[10px] text-[var(--fg-muted)]">Click stop to send</span>
+          </div>
+        )}
+
+        <div className="flex items-end gap-1.5 border border-[var(--border-strong)] bg-[var(--bg)] p-2">
           <textarea
             rows={2}
             value={input}
@@ -298,12 +446,26 @@ export function AiChatDrawer({
                 sendPrompt(input);
               }
             }}
-            placeholder="e.g. Add P1 todo 'Submit report' due 31/12/2026..."
+            placeholder="Type or tap mic to speak..."
             className="flex-1 bg-transparent text-xs outline-none resize-none placeholder:text-[var(--fg-muted)]"
           />
           <button
+            type="button"
+            onClick={toggleVoiceRecording}
+            disabled={sending || transcribing}
+            title={recording ? 'Stop & send voice' : 'Voice input (STT)'}
+            aria-label={recording ? 'Stop recording and send' : 'Start voice recording'}
+            className={`p-2 border cursor-pointer disabled:opacity-40 transition-colors ${
+              recording
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                : 'border-[var(--border)] text-[var(--fg)] hover:border-[var(--border-strong)]'
+            }`}
+          >
+            {recording ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+          </button>
+          <button
             type="submit"
-            disabled={sending || !input.trim()}
+            disabled={sending || transcribing || recording || !input.trim()}
             aria-label="Send prompt"
             className="bg-[var(--accent)] text-[var(--accent-fg)] p-2 cursor-pointer disabled:opacity-40"
           >

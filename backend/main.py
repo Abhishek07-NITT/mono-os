@@ -868,6 +868,23 @@ def chat_with_ai(payload: schemas.ChatRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=500, detail=f"AI request failed: {exc}")
 
 
+@app.post("/api/chat/transcribe", response_model=schemas.TranscribeResponse)
+def transcribe_voice(payload: schemas.TranscribeRequest, db: Session = Depends(get_db)):
+    if len(payload.audio_base64) > 5_500_000:
+        raise HTTPException(status_code=413, detail="Audio clip too long (max ~4 MB).")
+    try:
+        result = ai_agent.transcribe_audio(
+            db=db,
+            audio_base64=payload.audio_base64,
+            mime_type=payload.mime_type,
+        )
+        return schemas.TranscribeResponse(**result)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Voice transcription failed: {exc}")
+
+
 # ==================== STATIC FRONTEND (VERCEL / PRODUCTION) ====================
 _PUBLIC_DIR = Path(__file__).resolve().parent / "static"
 if _PUBLIC_DIR.is_dir():

@@ -775,3 +775,40 @@ def run_chat_turn(
         "api_calls": 1,
         "total_tokens": total_tokens,
     }
+
+
+def transcribe_audio(
+    db: Session, audio_base64: str, mime_type: str = "audio/webm"
+) -> Dict[str, str]:
+    """High-accuracy STT using Gemini Transcribe 1 (v1beta, smart mode, 300 RPD free tier)."""
+    api_key, _, _ = get_ai_config(db)
+    if not api_key:
+        raise ValueError(
+            "No Gemini API key configured. Open Settings & Backup to add your GEMINI_API_KEY."
+        )
+
+    # Strip codec suffixes like 'audio/webm;codecs=opus' -> 'audio/webm'
+    clean_mime = mime_type.split(";")[0].strip().lower() or "audio/webm"
+    if clean_mime == "audio/x-m4a":
+        clean_mime = "audio/mp4"
+
+    from google import genai
+
+    client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+    interaction = client.interactions.create(
+        model="gemini-transcribe-1",
+        input=[
+            {
+                "type": "audio",
+                "data": audio_base64,
+                "mime_type": clean_mime,
+            }
+        ],
+        generation_config={
+            "transcription_config": {
+                "mode": "smart",
+            }
+        },
+    )
+    text = (getattr(interaction, "output_text", None) or "").strip()
+    return {"text": text, "model": "gemini-transcribe-1"}

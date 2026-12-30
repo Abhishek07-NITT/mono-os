@@ -305,6 +305,16 @@ class ChatResponse(BaseModel):
     total_tokens: Optional[int] = None
 
 
+class TranscribeRequest(BaseModel):
+    audio_base64: str = Field(..., min_length=10)
+    mime_type: str = Field(default="audio/webm", max_length=64)
+
+
+class TranscribeResponse(BaseModel):
+    text: str
+    model: str = "gemini-transcribe-1"
+
+
 # --- Google Auth ---
 class GoogleLoginRequest(BaseModel):
     credential: str = Field(..., min_length=10)

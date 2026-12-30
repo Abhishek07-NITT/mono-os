@@ -206,4 +206,9 @@ export const api = {
         history,
       }),
     }),
+  transcribeAudio: (audio_base64: string, mime_type: string) =>
+    request<{ text: string; model: string }>('/api/chat/transcribe', {
+      method: 'POST',
+      body: JSON.stringify({ audio_base64, mime_type }),
+    }),
 };
