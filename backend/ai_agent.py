@@ -46,11 +46,11 @@ PLAN_RESPONSE_SCHEMA: Dict[str, Any] = {
 }
 
 TOOL_CATALOG_PROMPT = """Available actions (pass arguments as a JSON object string in `args_json`; dates in args MUST be YYYY-MM-DD):
-- create_calendar: {"name": str, "style"?: "solid"|"outline"|"striped"|"muted"}
-- update_calendar: {"calendar_id": int, "name"?: str, "style"?: "solid"|"outline"|"striped"|"muted", "visible"?: bool}
+- create_calendar: {"name": str, "style"?: "solid"|"outline"|"striped"|"muted" (optionally with color suffix :crimson|:amber|:emerald|:cobalt|:violet|:rose, e.g. "solid:emerald")}
+- update_calendar: {"calendar_id": int, "name"?: str, "style"?: str, "visible"?: bool}
 - delete_calendar: {"calendar_id": int}
 - create_event: {"title": str, "date": "YYYY-MM-DD", "end_date"?: "YYYY-MM-DD" (for multi-day range), "calendar_id"?: int, "calendar_name"?: str, "start_time"?: "HH:MM", "end_time"?: "HH:MM", "all_day"?: bool, "notes"?: str}
-- update_event: {"event_id": int, "title"?: str, "date"?: "YYYY-MM-DD", "calendar_id"?: int, "start_time"?: "HH:MM", "end_time"?: "HH:MM", "all_day"?: bool, "notes"?: str}
+- update_event: {"event_id": int, "title"?: str, "date"?: "YYYY-MM-DD", "calendar_id"?: int, "calendar_name"?: str, "start_time"?: "HH:MM", "end_time"?: "HH:MM", "all_day"?: bool, "notes"?: str}
 - delete_event: {"event_id": int}
 - create_todo: {"title": str, "priority"?: "p1"|"p2"|"p3", "due_date"?: "YYYY-MM-DD", "tag"?: str, "notes"?: str}
 - update_todo: {"todo_id": int, "title"?: str, "completed"?: bool, "priority"?: "p1"|"p2"|"p3", "due_date"?: "YYYY-MM-DD", "tag"?: str, "notes"?: str}
@@ -211,10 +211,37 @@ def build_compact_snapshot(db: Session) -> Dict[str, Any]:
 
 
 def execute_tool(
-    db: Session, name: str, args: Dict[str, Any]
+    db: Session,
+    name: str,
+    args: Dict[str, Any],
+    batch_ctx: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], str]:
-    """Executes a workspace action against SQLite and returns (result_dict, human_summary)."""
+    """Executes a workspace action against SQLite/Postgres and returns (result_dict, human_summary)."""
     today_str = date.today().isoformat()
+    ctx = batch_ctx if batch_ctx is not None else {}
+
+    def _resolve_calendar_id(cal_id: Any, cal_name: Any) -> Optional[int]:
+        if cal_name:
+            needle = str(cal_name).strip().lower()
+            cal = (
+                db.query(models.Calendar)
+                .filter(models.Calendar.name.ilike(f"%{needle}%"))
+                .first()
+            )
+            if cal:
+                return cal.id
+        if cal_id is not None:
+            try:
+                cid = int(cal_id)
+                exists = db.query(models.Calendar.id).filter(models.Calendar.id == cid).first()
+                if exists:
+                    return cid
+            except (TypeError, ValueError):
+                pass
+            # If the model guessed an ID for a calendar created earlier in this same batch, remap it!
+            if ctx.get("last_created_calendar_id"):
+                return int(ctx["last_created_calendar_id"])
+        return None
 
     if name == "create_calendar":
         cal = models.Calendar(
@@ -225,6 +252,7 @@ def execute_tool(
         db.add(cal)
         db.commit()
         db.refresh(cal)
+        ctx["last_created_calendar_id"] = cal.id
         return {"id": cal.id, "name": cal.name}, f"Created calendar '{cal.name}'"
 
     if name == "update_calendar":
@@ -247,16 +275,7 @@ def execute_tool(
         return {"deleted": True}, f"Deleted calendar '{cname}'"
 
     if name == "create_event":
-        cal_id = args.get("calendar_id")
-        if not cal_id and args.get("calendar_name"):
-            needle = args["calendar_name"].strip().lower()
-            cal = (
-                db.query(models.Calendar)
-                .filter(models.Calendar.name.ilike(f"%{needle}%"))
-                .first()
-            )
-            if cal:
-                cal_id = cal.id
+        cal_id = _resolve_calendar_id(args.get("calendar_id"), args.get("calendar_name"))
         if not cal_id:
             first_cal = db.query(models.Calendar).order_by(models.Calendar.id.asc()).first()
             if not first_cal:
@@ -300,7 +319,14 @@ def execute_tool(
         ev = db.query(models.CalendarEvent).filter(models.CalendarEvent.id == args["event_id"]).first()
         if not ev:
             return {"error": "Event not found"}, "Event not found"
-        for field in ("title", "date", "calendar_id", "start_time", "end_time", "all_day", "notes"):
+        if args.get("calendar_id") is not None or args.get("calendar_name"):
+            resolved_cal_id = _resolve_calendar_id(
+                args.get("calendar_id"), args.get("calendar_name")
+            )
+            if not resolved_cal_id:
+                return {"error": "Target calendar not found"}, "Target calendar not found"
+            ev.calendar_id = resolved_cal_id
+        for field in ("title", "date", "start_time", "end_time", "all_day", "notes"):
             if field in args and args[field] is not None:
                 setattr(ev, field, args[field])
         db.commit()
@@ -662,7 +688,7 @@ def run_chat_turn(
         f'  - "reply": concise confirmation or answer (ALWAYS format dates for the user as dd/mm/yyyy).\n'
         f'  - "actions": ordered list of workspace actions to execute right now (empty [] for read-only questions).\n'
         f"Remember and use the [CONVERSATION_HISTORY] below when the user refers to earlier messages.\n"
-        f"You may batch as many actions as needed in a single turn. If you create a calendar and add events to it in the same turn, pass `calendar_name` on `create_event` so it resolves automatically.\n"
+        f"You may batch as many actions as needed in a single turn. If you create a calendar and add or move events to it in the same turn, ALWAYS pass `calendar_name` (never guess `calendar_id`) on `create_event` and `update_event` so it resolves automatically.\n"
         f"For multi-day events, use a single `create_event` with `date` and `end_date`.\n\n"
         f"{TOOL_CATALOG_PROMPT}"
     )
@@ -723,6 +749,7 @@ def run_chat_turn(
     planned_actions = plan.get("actions") or []
     executed: List[Dict[str, Any]] = []
     failures: List[str] = []
+    batch_ctx: Dict[str, Any] = {}
 
     for item in planned_actions:
         if not isinstance(item, dict):
@@ -747,11 +774,12 @@ def run_chat_turn(
             fn_args = {}
 
         try:
-            res, summary = execute_tool(db, tool_name, fn_args)
+            res, summary = execute_tool(db, tool_name, fn_args, batch_ctx=batch_ctx)
             ok = "error" not in res
             if not ok:
                 failures.append(summary)
         except Exception as exc:
+            db.rollback()
             summary = f"{tool_name} failed: {exc}"
             ok = False
             failures.append(summary)
