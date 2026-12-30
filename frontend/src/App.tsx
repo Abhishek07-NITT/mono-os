@@ -31,35 +31,51 @@ import type {
   NoteFolder,
   Todo,
 } from './types';
+import {
+  clearWorkspaceCache,
+  loadWorkspaceCache,
+  saveWorkspaceCache,
+} from './utils/cache';
 import { TodayView } from './views/TodayView';
 
-// Lazy-load secondary views and modals so initial JS parse & memory stay minimal
+// Lazy-load page modules with on-hover prefetching for instant transitions & minimal initial JS
+const loaders = {
+  calendar: () => import('./views/CalendarView'),
+  todos: () => import('./views/TodosView'),
+  goals: () => import('./views/GoalsView'),
+  tracker: () => import('./views/TrackerView'),
+  focus: () => import('./views/FocusForestView'),
+  notes: () => import('./views/NotesView'),
+  settings: () => import('./views/SettingsView'),
+  ai: () => import('./components/AiChatDrawer'),
+};
+
 const CalendarView = lazy(() =>
-  import('./views/CalendarView').then((m) => ({ default: m.CalendarView }))
+  loaders.calendar().then((m) => ({ default: m.CalendarView }))
 );
 const TodosView = lazy(() =>
-  import('./views/TodosView').then((m) => ({ default: m.TodosView }))
+  loaders.todos().then((m) => ({ default: m.TodosView }))
 );
 const GoalsView = lazy(() =>
-  import('./views/GoalsView').then((m) => ({ default: m.GoalsView }))
+  loaders.goals().then((m) => ({ default: m.GoalsView }))
 );
 const TrackerView = lazy(() =>
-  import('./views/TrackerView').then((m) => ({ default: m.TrackerView }))
+  loaders.tracker().then((m) => ({ default: m.TrackerView }))
 );
 const FocusForestView = lazy(() =>
-  import('./views/FocusForestView').then((m) => ({ default: m.FocusForestView }))
+  loaders.focus().then((m) => ({ default: m.FocusForestView }))
 );
 const NotesView = lazy(() =>
-  import('./views/NotesView').then((m) => ({ default: m.NotesView }))
+  loaders.notes().then((m) => ({ default: m.NotesView }))
+);
+const SettingsView = lazy(() =>
+  loaders.settings().then((m) => ({ default: m.SettingsView }))
 );
 const AiChatDrawer = lazy(() =>
-  import('./components/AiChatDrawer').then((m) => ({ default: m.AiChatDrawer }))
-);
-const SettingsModal = lazy(() =>
-  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+  loaders.ai().then((m) => ({ default: m.AiChatDrawer }))
 );
 
-const NAV_ITEMS: { id: NavSection; label: string; icon: typeof LayoutDashboard }[] = [
+const NAV_ITEMS: { id: Exclude<NavSection, 'settings'>; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'today', label: 'Today', icon: LayoutDashboard },
   { id: 'calendar', label: 'Calendar', icon: CalendarDays },
   { id: 'todos', label: 'ToDos', icon: CheckSquare },
@@ -69,11 +85,37 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: typeof LayoutDashboard }
   { id: 'notes', label: 'Notes Vault', icon: FileText },
 ];
 
+const VALID_SECTIONS: NavSection[] = [
+  'today',
+  'calendar',
+  'todos',
+  'goals',
+  'tracker',
+  'focus',
+  'notes',
+  'settings',
+];
+
+function sectionFromPath(pathname: string): NavSection {
+  const seg = pathname.replace(/^\/+|\/+$/g, '').split('/')[0] as NavSection;
+  return VALID_SECTIONS.includes(seg) ? seg : 'today';
+}
+
+function prefetchSection(id: NavSection) {
+  if (id !== 'today' && id in loaders) {
+    loaders[id as keyof typeof loaders]().catch(() => {});
+  }
+}
+
 export default function App() {
+  const initialCache = loadWorkspaceCache();
+
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
 
-  const [section, setSection] = useState<NavSection>('today');
+  const [section, setSection] = useState<NavSection>(() =>
+    sectionFromPath(window.location.pathname)
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('mono-sidebar-collapsed') === '1';
@@ -83,38 +125,70 @@ export default function App() {
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedNoteId, setSelectedNoteId] = useState<number | null>(null);
 
-  const [calendars, setCalendars] = useState<Calendar[]>([]);
-  const [events, setEvents] = useState<CalendarEvent[]>([]);
-  const [todos, setTodos] = useState<Todo[]>([]);
-  const [goals, setGoals] = useState<Goal[]>([]);
-  const [habits, setHabits] = useState<Habit[]>([]);
-  const [habitLogs, setHabitLogs] = useState<HabitLog[]>([]);
-  const [dailyLogs, setDailyLogs] = useState<DailyLog[]>([]);
-  const [focusSessions, setFocusSessions] = useState<FocusSession[]>([]);
-  const [noteFolders, setNoteFolders] = useState<NoteFolder[]>([]);
-  const [notes, setNotes] = useState<Note[]>([]);
-  const [scratchpad, setScratchpad] = useState('');
-  const [loading, setLoading] = useState(true);
+  // Instant hydration from SWR localStorage cache (zero blank flash on reload!)
+  const [calendars, setCalendars] = useState<Calendar[]>(initialCache?.calendars ?? []);
+  const [events, setEvents] = useState<CalendarEvent[]>(initialCache?.events ?? []);
+  const [todos, setTodos] = useState<Todo[]>(initialCache?.todos ?? []);
+  const [goals, setGoals] = useState<Goal[]>(initialCache?.goals ?? []);
+  const [habits, setHabits] = useState<Habit[]>(initialCache?.habits ?? []);
+  const [habitLogs, setHabitLogs] = useState<HabitLog[]>(initialCache?.habitLogs ?? []);
+  const [dailyLogs, setDailyLogs] = useState<DailyLog[]>(initialCache?.dailyLogs ?? []);
+  const [focusSessions, setFocusSessions] = useState<FocusSession[]>(
+    initialCache?.focusSessions ?? []
+  );
+  const [noteFolders, setNoteFolders] = useState<NoteFolder[]>(
+    initialCache?.noteFolders ?? []
+  );
+  const [notes, setNotes] = useState<Note[]>(initialCache?.notes ?? []);
+  const [scratchpad, setScratchpad] = useState(initialCache?.scratchpad ?? '');
+  const [loading, setLoading] = useState(!initialCache);
   const [error, setError] = useState<string | null>(null);
+
+  const navigate = useCallback(
+    (next: NavSection) => {
+      if (next === 'notes' && section !== 'notes') {
+        setSelectedNoteId(null);
+      }
+      setSection(next);
+      setMobileNavOpen(false);
+      const targetPath = `/${next}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ section: next }, '', targetPath);
+      }
+    },
+    [section]
+  );
+
+  // Keep URL and browser back/forward buttons in sync
+  useEffect(() => {
+    const onPopState = () => {
+      setSection(sectionFromPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    if (window.location.pathname === '/') {
+      window.history.replaceState({ section: 'today' }, '', '/today');
+    }
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const refreshAll = useCallback(async () => {
     try {
-      const [cals, evs, tds, gls, hbs, hlogs, dlogs, fsess, nfolders, nts, pad] = await Promise.all([
-        api.getCalendars(),
-        api.getEvents(),
-        api.getTodos(),
-        api.getGoals(),
-        api.getHabits(true),
-        api.getHabitLogs(),
-        api.getDailyLogs(),
-        api.getFocusSessions(),
-        api.getNoteFolders(),
-        api.getNotes(),
-        api.getScratchpad(),
-      ]);
+      const [cals, evs, tds, gls, hbs, hlogs, dlogs, fsess, nfolders, nts, pad] =
+        await Promise.all([
+          api.getCalendars(),
+          api.getEvents(),
+          api.getTodos(),
+          api.getGoals(),
+          api.getHabits(true),
+          api.getHabitLogs(),
+          api.getDailyLogs(),
+          api.getFocusSessions(),
+          api.getNoteFolders(),
+          api.getNotes(),
+          api.getScratchpad(),
+        ]);
       setCalendars(cals);
       setEvents(evs);
       setTodos(tds);
@@ -126,6 +200,19 @@ export default function App() {
       setNoteFolders(nfolders);
       setNotes(nts);
       setScratchpad(pad.content);
+      saveWorkspaceCache({
+        calendars: cals,
+        events: evs,
+        todos: tds,
+        goals: gls,
+        habits: hbs,
+        habitLogs: hlogs,
+        dailyLogs: dlogs,
+        focusSessions: fsess,
+        noteFolders: nfolders,
+        notes: nts,
+        scratchpad: pad.content,
+      });
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to connect to backend');
@@ -150,7 +237,6 @@ export default function App() {
 
   useEffect(() => {
     if (authStatus?.authenticated) {
-      setLoading(true);
       refreshAll();
     }
   }, [authStatus?.authenticated, refreshAll]);
@@ -169,8 +255,8 @@ export default function App() {
 
   const handleLogout = async () => {
     await api.logout();
+    clearWorkspaceCache();
     setChatOpen(false);
-    setSettingsOpen(false);
     setAuthStatus((prev) =>
       prev ? { ...prev, authenticated: false, user: null } : null
     );
@@ -251,12 +337,9 @@ export default function App() {
                 <button
                   key={id}
                   type="button"
-                  onClick={() => {
-                    if (id === 'notes' && section !== 'notes') {
-                      setSelectedNoteId(null);
-                    }
-                    setSection(id);
-                  }}
+                  onClick={() => navigate(id)}
+                  onMouseEnter={() => prefetchSection(id)}
+                  onFocus={() => prefetchSection(id)}
                   title={sidebarCollapsed ? label : undefined}
                   aria-label={label}
                   className={`w-full flex items-center transition-colors cursor-pointer ${
@@ -288,12 +371,11 @@ export default function App() {
           <button
             type="button"
             onClick={() => setChatOpen((v) => !v)}
+            onMouseEnter={() => loaders.ai().catch(() => {})}
             title={sidebarCollapsed ? 'MONO AI' : undefined}
             aria-label="MONO AI"
             className={`w-full inline-flex items-center border font-medium transition-colors cursor-pointer ${
-              sidebarCollapsed
-                ? 'justify-center p-2'
-                : 'gap-2 px-3 py-2 text-xs'
+              sidebarCollapsed ? 'justify-center p-2' : 'gap-2 px-3 py-2 text-xs'
             } ${
               chatOpen
                 ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
@@ -306,11 +388,17 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => navigate('settings')}
+            onMouseEnter={() => prefetchSection('settings')}
+            onFocus={() => prefetchSection('settings')}
             title={sidebarCollapsed ? 'Settings & Backup' : undefined}
             aria-label="Settings & Backup"
-            className={`w-full flex items-center text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface-hover)] cursor-pointer ${
+            className={`w-full flex items-center text-xs transition-colors cursor-pointer ${
               sidebarCollapsed ? 'justify-center p-2' : 'gap-2 px-3 py-2'
+            } ${
+              section === 'settings'
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-medium'
+                : 'text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface-hover)]'
             }`}
           >
             <Settings className="w-3.5 h-3.5 shrink-0" />
@@ -365,9 +453,13 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => navigate('settings')}
               aria-label="Workspace settings"
-              className="p-2 border border-[var(--border)] cursor-pointer"
+              className={`p-2 border cursor-pointer ${
+                section === 'settings'
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                  : 'border-[var(--border)]'
+              }`}
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -381,10 +473,7 @@ export default function App() {
               <button
                 key={id}
                 type="button"
-                onClick={() => {
-                  setSection(id);
-                  setMobileNavOpen(false);
-                }}
+                onClick={() => navigate(id)}
                 className={`flex items-center gap-2 px-3 py-2 text-xs border cursor-pointer ${
                   section === id
                     ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-medium'
@@ -397,7 +486,7 @@ export default function App() {
           </nav>
         )}
 
-        {/* Active View */}
+        {/* Active Page */}
         <main className="flex-1 p-4 md:p-7 max-w-[1440px] w-full mx-auto">
           {error ? (
             <div className="border border-[var(--border-strong)] p-6 space-y-3 max-w-md mx-auto mt-12">
@@ -418,84 +507,89 @@ export default function App() {
               Loading MONO...
             </div>
           ) : (
-            <Suspense
-              fallback={
-                <div className="py-20 text-center font-mono-num text-xs text-[var(--fg-muted)] uppercase tracking-widest">
-                  Loading...
-                </div>
-              }
-            >
-              {section === 'today' && (
-                <TodayView
-                  calendars={calendars}
-                  events={events}
-                  todos={todos}
-                  goals={goals}
-                  habits={habits.filter((h) => !h.archived)}
-                  habitLogs={habitLogs}
-                  dailyLogs={dailyLogs}
-                  scratchpad={scratchpad}
-                  onScratchpadChange={setScratchpad}
-                  onNavigate={setSection}
-                  onRefresh={refreshAll}
-                />
-              )}
-              {section === 'calendar' && (
-                <CalendarView
-                  calendars={calendars}
-                  events={events}
-                  onRefresh={refreshAll}
-                />
-              )}
-              {section === 'todos' && (
-                <TodosView todos={todos} onRefresh={refreshAll} />
-              )}
-              {section === 'goals' && (
-                <GoalsView goals={goals} onRefresh={refreshAll} />
-              )}
-              {section === 'tracker' && (
-                <TrackerView
-                  habits={habits}
-                  habitLogs={habitLogs}
-                  dailyLogs={dailyLogs}
-                  onRefresh={refreshAll}
-                />
-              )}
-              {section === 'focus' && (
-                <FocusForestView
-                  sessions={focusSessions}
-                  onRefresh={refreshAll}
-                />
-              )}
-              {section === 'notes' && (
-                <NotesView
-                  folders={noteFolders}
-                  notes={notes}
-                  selectedNoteId={selectedNoteId}
-                  onSelectNote={setSelectedNoteId}
-                  onRefresh={refreshAll}
-                />
-              )}
-            </Suspense>
+            <div key={section} className="page-enter">
+              <Suspense
+                fallback={
+                  <div className="py-20 text-center font-mono-num text-xs text-[var(--fg-muted)] uppercase tracking-widest">
+                    Loading...
+                  </div>
+                }
+              >
+                {section === 'today' && (
+                  <TodayView
+                    calendars={calendars}
+                    events={events}
+                    todos={todos}
+                    goals={goals}
+                    habits={habits.filter((h) => !h.archived)}
+                    habitLogs={habitLogs}
+                    dailyLogs={dailyLogs}
+                    scratchpad={scratchpad}
+                    onScratchpadChange={setScratchpad}
+                    onNavigate={navigate}
+                    onRefresh={refreshAll}
+                  />
+                )}
+                {section === 'calendar' && (
+                  <CalendarView
+                    calendars={calendars}
+                    events={events}
+                    onRefresh={refreshAll}
+                  />
+                )}
+                {section === 'todos' && (
+                  <TodosView todos={todos} onRefresh={refreshAll} />
+                )}
+                {section === 'goals' && (
+                  <GoalsView goals={goals} onRefresh={refreshAll} />
+                )}
+                {section === 'tracker' && (
+                  <TrackerView
+                    habits={habits}
+                    habitLogs={habitLogs}
+                    dailyLogs={dailyLogs}
+                    onRefresh={refreshAll}
+                  />
+                )}
+                {section === 'focus' && (
+                  <FocusForestView
+                    sessions={focusSessions}
+                    onRefresh={refreshAll}
+                  />
+                )}
+                {section === 'notes' && (
+                  <NotesView
+                    folders={noteFolders}
+                    notes={notes}
+                    selectedNoteId={selectedNoteId}
+                    onSelectNote={setSelectedNoteId}
+                    onRefresh={refreshAll}
+                  />
+                )}
+                {section === 'settings' && (
+                  <SettingsView
+                    user={authStatus?.user ?? null}
+                    onRefresh={refreshAll}
+                  />
+                )}
+              </Suspense>
+            </div>
           )}
         </main>
       </div>
 
-      {/* Lazy-mounted AI Chat Drawer & Settings Modal */}
+      {/* Lazy-mounted AI Chat Drawer */}
       {chatOpen && (
         <Suspense fallback={null}>
           <AiChatDrawer
             open={chatOpen}
             onClose={() => setChatOpen(false)}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => {
+              setChatOpen(false);
+              navigate('settings');
+            }}
             onWorkspaceMutated={refreshAll}
           />
-        </Suspense>
-      )}
-
-      {settingsOpen && (
-        <Suspense fallback={null}>
-          <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
         </Suspense>
       )}
     </div>

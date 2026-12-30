@@ -184,6 +184,22 @@ dialog::backdrop {
   padding: 0 2px;
 }
 
+/* Subtle, ultra-light page transition (zero idle CPU) */
+@keyframes monoFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-enter {
+  animation: monoFadeIn 130ms ease-out;
+}
+
 /* Custom minimal scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

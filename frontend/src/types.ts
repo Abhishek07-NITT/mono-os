@@ -162,4 +162,5 @@ export type NavSection =
   | 'goals'
   | 'tracker'
   | 'focus'
-  | 'notes';
+  | 'notes'
+  | 'settings';
