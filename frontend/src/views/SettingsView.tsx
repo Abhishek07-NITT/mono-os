@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Check, Download, KeyRound, Monitor, Moon, Sun, Trash2 } from 'lucide-react';
+import { Check, Download, KeyRound, Monitor, Moon, Sun } from 'lucide-react';
 import { api } from '../api';
 import type { AISettings, AuthUser } from '../types';
-import { clearWorkspaceCache } from '../utils/cache';
 
 type SchemePreference = 'system' | 'light' | 'dark';
 
@@ -43,13 +42,11 @@ function applyScheme(pref: SchemePreference) {
 
 interface SettingsViewProps {
   user: AuthUser | null;
-  onRefresh: () => Promise<void>;
 }
 
-export function SettingsView({ user, onRefresh }: SettingsViewProps) {
+export function SettingsView({ user }: SettingsViewProps) {
   const [scheme, setScheme] = useState<SchemePreference>(readStoredScheme);
   const [exporting, setExporting] = useState(false);
-  const [cacheCleared, setCacheCleared] = useState(false);
 
   const [aiSettings, setAiSettings] = useState<AISettings | null>(null);
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -117,13 +114,6 @@ export function SettingsView({ user, onRefresh }: SettingsViewProps) {
     } finally {
       setExporting(false);
     }
-  };
-
-  const handleClearCache = async () => {
-    clearWorkspaceCache();
-    setCacheCleared(true);
-    await onRefresh();
-    window.setTimeout(() => setCacheCleared(false), 2000);
   };
 
   return (
@@ -244,36 +234,25 @@ export function SettingsView({ user, onRefresh }: SettingsViewProps) {
         </div>
       </section>
 
-      {/* Data Backup & Cache */}
+      {/* Data Backup */}
       <section className="border border-[var(--border)] bg-[var(--bg)] p-5 space-y-4">
         <div>
           <div className="text-xs font-semibold uppercase tracking-wider mb-1">
-            Data Backup &amp; Cache
+            Data Backup
           </div>
           <p className="text-xs text-[var(--fg-muted)]">
             Export a full JSON snapshot of all calendars, events, ToDos, goals, daily tracker logs, Focus Forest trees, and notes.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={handleExport}
-            disabled={exporting}
-            className="inline-flex items-center gap-2 border border-[var(--border-strong)] px-3.5 py-2 text-xs font-medium hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{exporting ? 'Exporting...' : 'Download JSON Backup'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleClearCache}
-            className="inline-flex items-center gap-2 border border-[var(--border)] px-3.5 py-2 text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>{cacheCleared ? 'Cache Refreshed' : 'Refresh Local Cache'}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleExport}
+          disabled={exporting}
+          className="inline-flex items-center gap-2 border border-[var(--border-strong)] px-3.5 py-2 text-xs font-medium hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] transition-colors cursor-pointer disabled:opacity-50"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>{exporting ? 'Exporting...' : 'Download JSON Backup'}</span>
+        </button>
       </section>
     </div>
   );

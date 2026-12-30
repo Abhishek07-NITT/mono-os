@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useState, type ComponentType, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   CalendarDays,
   CheckSquare,
@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './api';
+import { AiChatDrawer } from './components/AiChatDrawer';
 import { GeminiStarIcon } from './components/GeminiStarIcon';
 import { LoginScreen } from './components/LoginScreen';
 import type {
@@ -31,41 +32,14 @@ import type {
   NoteFolder,
   Todo,
 } from './types';
-import {
-  clearWorkspaceCache,
-  loadWorkspaceCache,
-  saveWorkspaceCache,
-} from './utils/cache';
+import { CalendarView } from './views/CalendarView';
+import { FocusForestView } from './views/FocusForestView';
+import { GoalsView } from './views/GoalsView';
+import { NotesView } from './views/NotesView';
+import { SettingsView } from './views/SettingsView';
 import { TodayView } from './views/TodayView';
-
-// Auto-recover from stale lazy chunks after a new Vercel deploy
-function lazyWithReload<T extends ComponentType<any>>(
-  factory: () => Promise<{ default: T }>
-) {
-  return lazy(async () => {
-    try {
-      const mod = await factory();
-      try {
-        sessionStorage.removeItem('mono-chunk-reloaded');
-      } catch {
-        // ignore
-      }
-      return mod;
-    } catch (err) {
-      let alreadyReloaded = false;
-      try {
-        alreadyReloaded = sessionStorage.getItem('mono-chunk-reloaded') === '1';
-        if (!alreadyReloaded) {
-          sessionStorage.setItem('mono-chunk-reloaded', '1');
-          window.location.reload();
-        }
-      } catch {
-        // ignore
-      }
-      throw err;
-    }
-  });
-}
+import { TodosView } from './views/TodosView';
+import { TrackerView } from './views/TrackerView';
 
 class PageErrorBoundary extends Component<
   { children: ReactNode; resetKey: string },
@@ -88,10 +62,10 @@ class PageErrorBoundary extends Component<
       return (
         <div className="border border-[var(--border-strong)] p-6 space-y-3 max-w-md mx-auto mt-12">
           <div className="font-mono-num text-xs uppercase font-semibold">
-            View Reload Required
+            View Error
           </div>
           <p className="text-xs text-[var(--fg-muted)]">
-            {this.state.error.message || 'This page needs a quick refresh to load the latest update.'}
+            {this.state.error.message || 'Something went wrong rendering this page.'}
           </p>
           <button
             type="button"
@@ -106,43 +80,6 @@ class PageErrorBoundary extends Component<
     return this.props.children;
   }
 }
-
-// Lazy-load page modules with on-hover prefetching for instant transitions & minimal initial JS
-const loaders = {
-  calendar: () => import('./views/CalendarView'),
-  todos: () => import('./views/TodosView'),
-  goals: () => import('./views/GoalsView'),
-  tracker: () => import('./views/TrackerView'),
-  focus: () => import('./views/FocusForestView'),
-  notes: () => import('./views/NotesView'),
-  settings: () => import('./views/SettingsView'),
-  ai: () => import('./components/AiChatDrawer'),
-};
-
-const CalendarView = lazyWithReload(() =>
-  loaders.calendar().then((m) => ({ default: m.CalendarView }))
-);
-const TodosView = lazyWithReload(() =>
-  loaders.todos().then((m) => ({ default: m.TodosView }))
-);
-const GoalsView = lazyWithReload(() =>
-  loaders.goals().then((m) => ({ default: m.GoalsView }))
-);
-const TrackerView = lazyWithReload(() =>
-  loaders.tracker().then((m) => ({ default: m.TrackerView }))
-);
-const FocusForestView = lazyWithReload(() =>
-  loaders.focus().then((m) => ({ default: m.FocusForestView }))
-);
-const NotesView = lazyWithReload(() =>
-  loaders.notes().then((m) => ({ default: m.NotesView }))
-);
-const SettingsView = lazyWithReload(() =>
-  loaders.settings().then((m) => ({ default: m.SettingsView }))
-);
-const AiChatDrawer = lazyWithReload(() =>
-  loaders.ai().then((m) => ({ default: m.AiChatDrawer }))
-);
 
 const NAV_ITEMS: { id: Exclude<NavSection, 'settings'>; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'today', label: 'Today', icon: LayoutDashboard },
@@ -170,15 +107,7 @@ function sectionFromPath(pathname: string): NavSection {
   return VALID_SECTIONS.includes(seg) ? seg : 'today';
 }
 
-function prefetchSection(id: NavSection) {
-  if (id !== 'today' && id in loaders) {
-    loaders[id as keyof typeof loaders]().catch(() => {});
-  }
-}
-
 export default function App() {
-  const initialCache = loadWorkspaceCache();
-
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
 
@@ -196,24 +125,28 @@ export default function App() {
   const [chatOpen, setChatOpen] = useState(false);
   const [selectedNoteId, setSelectedNoteId] = useState<number | null>(null);
 
-  // Instant hydration from SWR localStorage cache (zero blank flash on reload!)
-  const [calendars, setCalendars] = useState<Calendar[]>(initialCache?.calendars ?? []);
-  const [events, setEvents] = useState<CalendarEvent[]>(initialCache?.events ?? []);
-  const [todos, setTodos] = useState<Todo[]>(initialCache?.todos ?? []);
-  const [goals, setGoals] = useState<Goal[]>(initialCache?.goals ?? []);
-  const [habits, setHabits] = useState<Habit[]>(initialCache?.habits ?? []);
-  const [habitLogs, setHabitLogs] = useState<HabitLog[]>(initialCache?.habitLogs ?? []);
-  const [dailyLogs, setDailyLogs] = useState<DailyLog[]>(initialCache?.dailyLogs ?? []);
-  const [focusSessions, setFocusSessions] = useState<FocusSession[]>(
-    initialCache?.focusSessions ?? []
-  );
-  const [noteFolders, setNoteFolders] = useState<NoteFolder[]>(
-    initialCache?.noteFolders ?? []
-  );
-  const [notes, setNotes] = useState<Note[]>(initialCache?.notes ?? []);
-  const [scratchpad, setScratchpad] = useState(initialCache?.scratchpad ?? '');
-  const [loading, setLoading] = useState(!initialCache);
+  const [calendars, setCalendars] = useState<Calendar[]>([]);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [todos, setTodos] = useState<Todo[]>([]);
+  const [goals, setGoals] = useState<Goal[]>([]);
+  const [habits, setHabits] = useState<Habit[]>([]);
+  const [habitLogs, setHabitLogs] = useState<HabitLog[]>([]);
+  const [dailyLogs, setDailyLogs] = useState<DailyLog[]>([]);
+  const [focusSessions, setFocusSessions] = useState<FocusSession[]>([]);
+  const [noteFolders, setNoteFolders] = useState<NoteFolder[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [scratchpad, setScratchpad] = useState('');
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Clean up any old workspace cache key from earlier version
+  useEffect(() => {
+    try {
+      localStorage.removeItem('mono-workspace-cache-v1');
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const navigate = useCallback(
     (next: NavSection) => {
@@ -269,19 +202,6 @@ export default function App() {
       setNoteFolders(nfolders);
       setNotes(nts);
       setScratchpad(pad.content);
-      saveWorkspaceCache({
-        calendars: cals,
-        events: evs,
-        todos: tds,
-        goals: gls,
-        habits: hbs,
-        habitLogs: hlogs,
-        dailyLogs: dlogs,
-        focusSessions: fsess,
-        noteFolders: nfolders,
-        notes: nts,
-        scratchpad: pad.content,
-      });
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to connect to backend');
@@ -306,6 +226,7 @@ export default function App() {
 
   useEffect(() => {
     if (authStatus?.authenticated) {
+      setLoading(true);
       refreshAll();
     }
   }, [authStatus?.authenticated, refreshAll]);
@@ -324,7 +245,6 @@ export default function App() {
 
   const handleLogout = async () => {
     await api.logout();
-    clearWorkspaceCache();
     setChatOpen(false);
     setAuthStatus((prev) =>
       prev ? { ...prev, authenticated: false, user: null } : null
@@ -407,8 +327,6 @@ export default function App() {
                   key={id}
                   type="button"
                   onClick={() => navigate(id)}
-                  onMouseEnter={() => prefetchSection(id)}
-                  onFocus={() => prefetchSection(id)}
                   title={sidebarCollapsed ? label : undefined}
                   aria-label={label}
                   className={`w-full flex items-center transition-colors cursor-pointer ${
@@ -440,7 +358,6 @@ export default function App() {
           <button
             type="button"
             onClick={() => setChatOpen((v) => !v)}
-            onMouseEnter={() => loaders.ai().catch(() => {})}
             title={sidebarCollapsed ? 'MONO AI' : undefined}
             aria-label="MONO AI"
             className={`w-full inline-flex items-center border font-medium transition-colors cursor-pointer ${
@@ -458,8 +375,6 @@ export default function App() {
           <button
             type="button"
             onClick={() => navigate('settings')}
-            onMouseEnter={() => prefetchSection('settings')}
-            onFocus={() => prefetchSection('settings')}
             title={sidebarCollapsed ? 'Settings & Backup' : undefined}
             aria-label="Settings & Backup"
             className={`w-full flex items-center text-xs transition-colors cursor-pointer ${
@@ -578,13 +493,6 @@ export default function App() {
           ) : (
             <div key={section} className="page-enter">
               <PageErrorBoundary resetKey={section}>
-                <Suspense
-                  fallback={
-                    <div className="py-20 text-center font-mono-num text-xs text-[var(--fg-muted)] uppercase tracking-widest">
-                      Loading...
-                    </div>
-                  }
-                >
                 {section === 'today' && (
                   <TodayView
                     calendars={calendars}
@@ -637,32 +545,24 @@ export default function App() {
                   />
                 )}
                 {section === 'settings' && (
-                  <SettingsView
-                    user={authStatus?.user ?? null}
-                    onRefresh={refreshAll}
-                  />
+                  <SettingsView user={authStatus?.user ?? null} />
                 )}
-                </Suspense>
               </PageErrorBoundary>
             </div>
           )}
         </main>
       </div>
 
-      {/* Lazy-mounted AI Chat Drawer */}
-      {chatOpen && (
-        <Suspense fallback={null}>
-          <AiChatDrawer
-            open={chatOpen}
-            onClose={() => setChatOpen(false)}
-            onOpenSettings={() => {
-              setChatOpen(false);
-              navigate('settings');
-            }}
-            onWorkspaceMutated={refreshAll}
-          />
-        </Suspense>
-      )}
+      {/* AI Chat Drawer */}
+      <AiChatDrawer
+        open={chatOpen}
+        onClose={() => setChatOpen(false)}
+        onOpenSettings={() => {
+          setChatOpen(false);
+          navigate('settings');
+        }}
+        onWorkspaceMutated={refreshAll}
+      />
     </div>
   );
 }
