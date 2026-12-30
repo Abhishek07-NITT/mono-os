@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import {
   CalendarDays,
   CheckSquare,
@@ -38,6 +38,75 @@ import {
 } from './utils/cache';
 import { TodayView } from './views/TodayView';
 
+// Auto-recover from stale lazy chunks after a new Vercel deploy
+function lazyWithReload<T extends ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    try {
+      const mod = await factory();
+      try {
+        sessionStorage.removeItem('mono-chunk-reloaded');
+      } catch {
+        // ignore
+      }
+      return mod;
+    } catch (err) {
+      let alreadyReloaded = false;
+      try {
+        alreadyReloaded = sessionStorage.getItem('mono-chunk-reloaded') === '1';
+        if (!alreadyReloaded) {
+          sessionStorage.setItem('mono-chunk-reloaded', '1');
+          window.location.reload();
+        }
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  });
+}
+
+class PageErrorBoundary extends Component<
+  { children: ReactNode; resetKey: string },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="border border-[var(--border-strong)] p-6 space-y-3 max-w-md mx-auto mt-12">
+          <div className="font-mono-num text-xs uppercase font-semibold">
+            View Reload Required
+          </div>
+          <p className="text-xs text-[var(--fg-muted)]">
+            {this.state.error.message || 'This page needs a quick refresh to load the latest update.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="bg-[var(--accent)] text-[var(--accent-fg)] px-3.5 py-1.5 text-xs cursor-pointer"
+          >
+            Reload App
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 // Lazy-load page modules with on-hover prefetching for instant transitions & minimal initial JS
 const loaders = {
   calendar: () => import('./views/CalendarView'),
@@ -50,28 +119,28 @@ const loaders = {
   ai: () => import('./components/AiChatDrawer'),
 };
 
-const CalendarView = lazy(() =>
+const CalendarView = lazyWithReload(() =>
   loaders.calendar().then((m) => ({ default: m.CalendarView }))
 );
-const TodosView = lazy(() =>
+const TodosView = lazyWithReload(() =>
   loaders.todos().then((m) => ({ default: m.TodosView }))
 );
-const GoalsView = lazy(() =>
+const GoalsView = lazyWithReload(() =>
   loaders.goals().then((m) => ({ default: m.GoalsView }))
 );
-const TrackerView = lazy(() =>
+const TrackerView = lazyWithReload(() =>
   loaders.tracker().then((m) => ({ default: m.TrackerView }))
 );
-const FocusForestView = lazy(() =>
+const FocusForestView = lazyWithReload(() =>
   loaders.focus().then((m) => ({ default: m.FocusForestView }))
 );
-const NotesView = lazy(() =>
+const NotesView = lazyWithReload(() =>
   loaders.notes().then((m) => ({ default: m.NotesView }))
 );
-const SettingsView = lazy(() =>
+const SettingsView = lazyWithReload(() =>
   loaders.settings().then((m) => ({ default: m.SettingsView }))
 );
-const AiChatDrawer = lazy(() =>
+const AiChatDrawer = lazyWithReload(() =>
   loaders.ai().then((m) => ({ default: m.AiChatDrawer }))
 );
 
@@ -508,13 +577,14 @@ export default function App() {
             </div>
           ) : (
             <div key={section} className="page-enter">
-              <Suspense
-                fallback={
-                  <div className="py-20 text-center font-mono-num text-xs text-[var(--fg-muted)] uppercase tracking-widest">
-                    Loading...
-                  </div>
-                }
-              >
+              <PageErrorBoundary resetKey={section}>
+                <Suspense
+                  fallback={
+                    <div className="py-20 text-center font-mono-num text-xs text-[var(--fg-muted)] uppercase tracking-widest">
+                      Loading...
+                    </div>
+                  }
+                >
                 {section === 'today' && (
                   <TodayView
                     calendars={calendars}
@@ -572,7 +642,8 @@ export default function App() {
                     onRefresh={refreshAll}
                   />
                 )}
-              </Suspense>
+                </Suspense>
+              </PageErrorBoundary>
             </div>
           )}
         </main>

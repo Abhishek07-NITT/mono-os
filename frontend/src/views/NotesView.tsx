@@ -101,25 +101,28 @@ export function NotesView({
   const q = search.trim().toLowerCase();
 
   const visibleFoldersWithNotes = useMemo(() => {
+    const safeFolders = Array.isArray(folders) ? folders : [];
+    const safeNotes = Array.isArray(notes) ? notes : [];
     const grouped = new Map<string, Note[]>();
-    for (const f of folders) grouped.set(f.name, []);
-    for (const n of notes) {
-      const key = grouped.has(n.folder) ? n.folder : folders[0]?.name ?? n.folder;
+    for (const f of safeFolders) grouped.set(f.name, []);
+    for (const n of safeNotes) {
+      const nFolder = n.folder || 'Inbox';
+      const key = grouped.has(nFolder) ? nFolder : safeFolders[0]?.name ?? nFolder;
       const list = grouped.get(key) ?? [];
       list.push(n);
       grouped.set(key, list);
     }
 
     if (!q) {
-      return folders.map((f) => ({ folder: f, notes: grouped.get(f.name) ?? [] }));
+      return safeFolders.map((f) => ({ folder: f, notes: grouped.get(f.name) ?? [] }));
     }
 
-    return folders
+    return safeFolders
       .map((f) => {
         const allInFolder = grouped.get(f.name) ?? [];
-        const folderMatches = f.name.toLowerCase().includes(q);
+        const folderMatches = (f.name || '').toLowerCase().includes(q);
         const matchingNotes = allInFolder.filter((n) =>
-          n.title.toLowerCase().includes(q)
+          (n.title || '').toLowerCase().includes(q)
         );
         if (!folderMatches && matchingNotes.length === 0) return null;
         return {
