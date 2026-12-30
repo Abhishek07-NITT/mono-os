@@ -109,9 +109,12 @@ export const api = {
   deleteGoal: (id: number) => request<void>(`/api/goals/${id}`, { method: 'DELETE' }),
 
   // Habits & Daily Logs
-  getHabits: () => request<Habit[]>('/api/habits'),
+  getHabits: (includeArchived = false) =>
+    request<Habit[]>(`/api/habits${includeArchived ? '?include_archived=true' : ''}`),
   createHabit: (data: { name: string; description?: string }) =>
     request<Habit>('/api/habits', { method: 'POST', body: JSON.stringify(data) }),
+  updateHabit: (id: number, data: Partial<Pick<Habit, 'name' | 'description' | 'archived'>>) =>
+    request<Habit>(`/api/habits/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteHabit: (id: number) => request<void>(`/api/habits/${id}`, { method: 'DELETE' }),
 
   getHabitLogs: (start_date?: string, end_date?: string) => {
@@ -190,12 +193,17 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  sendChat: (message: string, previous_interaction_id?: string | null) =>
+  sendChat: (
+    message: string,
+    previous_interaction_id?: string | null,
+    history: { role: 'user' | 'assistant'; text: string }[] = []
+  ) =>
     request<ChatResponse>('/api/chat', {
       method: 'POST',
       body: JSON.stringify({
         message,
         previous_interaction_id: previous_interaction_id ?? null,
+        history,
       }),
     }),
 };

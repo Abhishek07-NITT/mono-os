@@ -28,6 +28,15 @@ export function getLastNDays(n: number, endISO: string = todayISO()): string[] {
   return out;
 }
 
+/** Returns the 7 ISO dates (Monday -> Sunday) for the week containing anchorISO */
+export function getWeekMonToSun(anchorISO: string = todayISO()): string[] {
+  const d = parseISODate(anchorISO);
+  const jsDay = d.getDay(); // 0=Sun, 1=Mon..6=Sat
+  const offsetToMonday = jsDay === 0 ? -6 : 1 - jsDay;
+  const monday = addDays(anchorISO, offsetToMonday);
+  return Array.from({ length: 7 }, (_, i) => addDays(monday, i));
+}
+
 /** Formats YYYY-MM-DD (or ISO timestamp) strictly as dd/mm/yyyy */
 export function formatDDMMYYYY(iso: string): string {
   if (!iso) return '';

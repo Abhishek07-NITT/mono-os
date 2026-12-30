@@ -403,13 +403,11 @@ def delete_goal(goal_id: int, db: Session = Depends(get_db)):
 
 # ==================== HABITS & DAILY TRACKER ====================
 @app.get("/api/habits", response_model=List[schemas.HabitOut])
-def list_habits(db: Session = Depends(get_db)):
-    return (
-        db.query(models.Habit)
-        .filter(models.Habit.archived == False)  # noqa: E712
-        .order_by(models.Habit.id.asc())
-        .all()
-    )
+def list_habits(include_archived: bool = Query(default=False), db: Session = Depends(get_db)):
+    q = db.query(models.Habit)
+    if not include_archived:
+        q = q.filter(models.Habit.archived == False)  # noqa: E712
+    return q.order_by(models.Habit.archived.asc(), models.Habit.id.asc()).all()
 
 
 @app.post("/api/habits", response_model=schemas.HabitOut, status_code=201)
@@ -861,6 +859,7 @@ def chat_with_ai(payload: schemas.ChatRequest, db: Session = Depends(get_db)):
             db=db,
             message=payload.message,
             previous_interaction_id=payload.previous_interaction_id,
+            history=[h.model_dump() for h in payload.history],
         )
         return schemas.ChatResponse(**result)
     except ValueError as exc:

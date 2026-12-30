@@ -27,6 +27,28 @@ interface AiChatDrawerProps {
   onWorkspaceMutated: () => Promise<void>;
 }
 
+const CHAT_STORAGE_KEY = 'mono-ai-chat-messages';
+const INTERACTION_STORAGE_KEY = 'mono-ai-interaction-id';
+
+function loadStoredMessages(): ChatMessage[] {
+  try {
+    const raw = localStorage.getItem(CHAT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadStoredInteractionId(): string | null {
+  try {
+    return localStorage.getItem(INTERACTION_STORAGE_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
 export function AiChatDrawer({
   open,
   onClose,
@@ -34,11 +56,30 @@ export function AiChatDrawer({
   onWorkspaceMutated,
 }: AiChatDrawerProps) {
   const [aiSettings, setAiSettings] = useState<AISettings | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>(loadStoredMessages);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  const [interactionId, setInteractionId] = useState<string | null>(null);
+  const [interactionId, setInteractionId] = useState<string | null>(
+    loadStoredInteractionId
+  );
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages.slice(-50)));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [messages]);
+
+  useEffect(() => {
+    try {
+      if (interactionId) localStorage.setItem(INTERACTION_STORAGE_KEY, interactionId);
+      else localStorage.removeItem(INTERACTION_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, [interactionId]);
 
   useEffect(() => {
     if (open) {
@@ -62,12 +103,17 @@ export function AiChatDrawer({
       role: 'user',
       text: trimmed,
     };
+    const historyPayload = messages
+      .filter((m): m is ChatMessage & { role: 'user' | 'assistant' } => m.role !== 'error')
+      .slice(-16)
+      .map((m) => ({ role: m.role, text: m.text }));
+
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setSending(true);
 
     try {
-      const res = await api.sendChat(trimmed, interactionId);
+      const res = await api.sendChat(trimmed, interactionId, historyPayload);
       setInteractionId(res.interaction_id);
       setMessages((prev) => [
         ...prev,
@@ -126,6 +172,12 @@ export function AiChatDrawer({
             onClick={() => {
               setMessages([]);
               setInteractionId(null);
+              try {
+                localStorage.removeItem(CHAT_STORAGE_KEY);
+                localStorage.removeItem(INTERACTION_STORAGE_KEY);
+              } catch {
+                // ignore
+              }
             }}
             title="Clear chat"
             aria-label="Clear chat"

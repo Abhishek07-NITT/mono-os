@@ -61,6 +61,7 @@ TOOL_CATALOG_PROMPT = """Available actions (pass arguments as a JSON object stri
 - delete_goal: {"goal_id": int}
 - create_habit: {"name": str, "description"?: str}
 - toggle_habit: {"habit_id"?: int, "habit_name"?: str, "date"?: "YYYY-MM-DD", "completed": bool}
+- archive_habit: {"habit_id"?: int, "habit_name"?: str} (ends the habit while preserving past consistency history)
 - delete_habit: {"habit_id": int}
 - update_daily_checkin: {"date"?: "YYYY-MM-DD", "mood"?: 1..5, "energy"?: 1..5, "focus_minutes"?: int, "highlight"?: str, "reflection"?: str}
 - log_focus_session: {"minutes": 1..90, "date"?: "YYYY-MM-DD", "label"?: str} (plants a tree in Focus Forest and adds focus minutes to Daily Tracker)
@@ -458,6 +459,19 @@ def execute_tool(
         state_word = "done" if completed else "undone"
         return {"habit_id": habit.id}, f"Marked '{habit.name}' {state_word} ({_fmt_ddmmyyyy(d)})"
 
+    if name == "archive_habit":
+        habit = None
+        if args.get("habit_id"):
+            habit = db.query(models.Habit).filter(models.Habit.id == args["habit_id"]).first()
+        elif args.get("habit_name"):
+            needle = args["habit_name"].strip().lower()
+            habit = db.query(models.Habit).filter(models.Habit.name.ilike(f"%{needle}%")).first()
+        if not habit:
+            return {"error": "Habit not found"}, "Habit not found"
+        habit.archived = True
+        db.commit()
+        return {"archived": True}, f"Archived habit '{habit.name}' (history preserved)"
+
     if name == "delete_habit":
         habit = db.query(models.Habit).filter(models.Habit.id == args["habit_id"]).first()
         if not habit:
@@ -621,11 +635,12 @@ def run_chat_turn(
     db: Session,
     message: str,
     previous_interaction_id: Optional[str] = None,
+    history: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """
-    Single-call Code/Plan Mode:
-    Injects live workspace snapshot into context and gets back {reply, actions[]}
-    in ONE Gemini API call, then executes all actions locally against SQLite.
+    Single-call Code/Plan Mode with persistent conversation memory:
+    Injects live workspace snapshot + recent conversation history into context and gets back
+    {reply, actions[]} in ONE Gemini API call, then executes all actions locally.
     """
     api_key, _, model = get_ai_config(db)
     if not api_key:
@@ -646,14 +661,32 @@ def run_chat_turn(
         f"You operate in 1-CALL PLAN MODE: respond with a JSON object containing:\n"
         f'  - "reply": concise confirmation or answer (ALWAYS format dates for the user as dd/mm/yyyy).\n'
         f'  - "actions": ordered list of workspace actions to execute right now (empty [] for read-only questions).\n'
+        f"Remember and use the [CONVERSATION_HISTORY] below when the user refers to earlier messages.\n"
         f"You may batch as many actions as needed in a single turn. If you create a calendar and add events to it in the same turn, pass `calendar_name` on `create_event` so it resolves automatically.\n"
         f"For multi-day events, use a single `create_event` with `date` and `end_date`.\n\n"
         f"{TOOL_CATALOG_PROMPT}"
     )
 
+    history_block = ""
+    if history:
+        recent = history[-16:]  # last 16 turns for crisp, low-token memory
+        lines = []
+        for item in recent:
+            role_label = "User" if item.get("role") == "user" else "Assistant"
+            text = str(item.get("text") or "").strip()
+            if text:
+                lines.append(f"{role_label}: {text[:500]}")
+        if lines:
+            history_block = (
+                "[CONVERSATION_HISTORY]\n"
+                + "\n".join(lines)
+                + "\n[/CONVERSATION_HISTORY]\n\n"
+            )
+
     user_payload = (
         f"[LIVE_WORKSPACE_SNAPSHOT]\n{json.dumps(snapshot, separators=(',', ':'))}\n"
         f"[/LIVE_WORKSPACE_SNAPSHOT]\n\n"
+        f"{history_block}"
         f"User prompt: {message}"
     )
 
@@ -670,8 +703,15 @@ def run_chat_turn(
     if previous_interaction_id:
         interaction_kwargs["previous_interaction_id"] = previous_interaction_id
 
-    # Strictly 1 Gemini API call per user prompt
-    interaction = client.interactions.create(**interaction_kwargs)
+    # Strictly 1 Gemini API call per user prompt (gracefully retry without previous_interaction_id if expired)
+    try:
+        interaction = client.interactions.create(**interaction_kwargs)
+    except Exception:
+        if "previous_interaction_id" in interaction_kwargs:
+            interaction_kwargs.pop("previous_interaction_id", None)
+            interaction = client.interactions.create(**interaction_kwargs)
+        else:
+            raise
 
     usage = getattr(interaction, "usage", None)
     total_tokens = getattr(usage, "total_tokens", None) if usage else None

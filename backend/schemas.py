@@ -279,9 +279,15 @@ class AISettingsUpdate(BaseModel):
     model: Optional[str] = None
 
 
+class ChatHistoryItem(BaseModel):
+    role: str  # "user" | "assistant"
+    text: str
+
+
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000)
     previous_interaction_id: Optional[str] = None
+    history: List[ChatHistoryItem] = Field(default_factory=list)
 
 
 class ExecutedAction(BaseModel):

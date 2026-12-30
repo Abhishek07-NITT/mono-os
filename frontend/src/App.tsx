@@ -107,7 +107,7 @@ export default function App() {
         api.getEvents(),
         api.getTodos(),
         api.getGoals(),
-        api.getHabits(),
+        api.getHabits(true),
         api.getHabitLogs(),
         api.getDailyLogs(),
         api.getFocusSessions(),
@@ -431,7 +431,7 @@ export default function App() {
                   events={events}
                   todos={todos}
                   goals={goals}
-                  habits={habits}
+                  habits={habits.filter((h) => !h.archived)}
                   habitLogs={habitLogs}
                   dailyLogs={dailyLogs}
                   scratchpad={scratchpad}

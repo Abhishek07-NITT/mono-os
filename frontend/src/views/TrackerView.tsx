@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Flame, Plus, Trash2 } from 'lucide-react';
+import {
+  Archive,
+  ArchiveRestore,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import { api } from '../api';
 import { DateInput } from '../components/DateInput';
 import type { DailyLog, Habit, HabitLog } from '../types';
@@ -9,6 +18,7 @@ import {
   formatDDMMYYYY,
   formatReadableDate,
   getLastNDays,
+  getWeekMonToSun,
   todayISO,
 } from '../utils/dates';
 
@@ -19,6 +29,8 @@ interface TrackerViewProps {
   onRefresh: () => Promise<void>;
 }
 
+const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
 export function TrackerView({
   habits,
   habitLogs,
@@ -27,9 +39,20 @@ export function TrackerView({
 }: TrackerViewProps) {
   const today = todayISO();
   const [selectedDate, setSelectedDate] = useState(today);
+  const [weekAnchor, setWeekAnchor] = useState(today);
   const [newHabitName, setNewHabitName] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
 
-  const last7 = useMemo(() => getLastNDays(7, today), [today]);
+  const activeHabits = useMemo(
+    () => habits.filter((h) => !h.archived),
+    [habits]
+  );
+  const archivedHabits = useMemo(
+    () => habits.filter((h) => h.archived),
+    [habits]
+  );
+
+  const weekDays = useMemo(() => getWeekMonToSun(weekAnchor), [weekAnchor]);
   const last28 = useMemo(() => getLastNDays(28, today), [today]);
 
   const completedSet = useMemo(() => {
@@ -38,6 +61,17 @@ export function TrackerView({
       if (l.completed) s.add(`${l.habit_id}:${l.date}`);
     }
     return s;
+  }, [habitLogs]);
+
+  // Count completed habits per date across ALL habits (including archived) so past calendar days never vanish
+  const completedCountByDate = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const l of habitLogs) {
+      if (l.completed) {
+        map.set(l.date, (map.get(l.date) ?? 0) + 1);
+      }
+    }
+    return map;
   }, [habitLogs]);
 
   const dailyLogMap = useMemo(
@@ -95,6 +129,11 @@ export function TrackerView({
     await onRefresh();
   };
 
+  const handleArchiveHabit = async (id: number, archived: boolean) => {
+    await api.updateHabit(id, { archived });
+    await onRefresh();
+  };
+
   const handleDeleteHabit = async (id: number) => {
     await api.deleteHabit(id);
     await onRefresh();
@@ -114,13 +153,15 @@ export function TrackerView({
     await onRefresh();
   };
 
+  const isCurrentWeek = weekDays.includes(today);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border)] pb-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Daily Tracker</h1>
           <p className="text-xs text-[var(--fg-muted)] mt-1">
-            Track daily habits, streaks, energy, focus minutes, and short reflections.
+            Weekly Mon–Sun habit tracker. Archiving a habit ends it while preserving all past consistency data.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -138,14 +179,44 @@ export function TrackerView({
         </div>
       </div>
 
-      {/* 7-Day Habit Matrix */}
+      {/* Weekly Habit Grid (Mon -> Sun) */}
       <section className="border border-[var(--border)] bg-[var(--bg)]">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-4 py-3">
-          <div className="flex items-center gap-2">
-            <Flame className="w-4 h-4 text-[var(--fg-muted)]" />
-            <h2 className="text-xs font-semibold uppercase tracking-wider">
-              7-Day Habit Grid
-            </h2>
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Flame className="w-4 h-4 text-[var(--fg-muted)]" />
+              <h2 className="text-xs font-semibold uppercase tracking-wider">
+                Weekly Habits (Mon – Sun)
+              </h2>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setWeekAnchor((a) => addDays(a, -7))}
+                aria-label="Previous week"
+                className="border border-[var(--border)] p-1 hover:border-[var(--border-strong)] cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setWeekAnchor(today)}
+                disabled={isCurrentWeek}
+                className="border border-[var(--border)] px-2 py-0.5 text-[11px] font-mono-num hover:border-[var(--border-strong)] disabled:opacity-45 cursor-pointer"
+              >
+                {formatDDMM(weekDays[0])} – {formatDDMM(weekDays[6])}
+              </button>
+              <button
+                type="button"
+                onClick={() => setWeekAnchor((a) => addDays(a, 7))}
+                disabled={isCurrentWeek}
+                aria-label="Next week"
+                className="border border-[var(--border)] p-1 hover:border-[var(--border-strong)] disabled:opacity-30 cursor-pointer"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
           <form onSubmit={handleAddHabit} className="flex gap-2">
@@ -172,48 +243,53 @@ export function TrackerView({
                 <th className="py-2.5 px-4 text-xs font-medium text-[var(--fg-muted)]">
                   Habit
                 </th>
-                {last7.map((d) => (
+                {weekDays.map((d, idx) => (
                   <th
                     key={d}
-                    className={`py-2.5 px-2 text-center font-mono-num text-[10px] uppercase ${
+                    className={`py-2 px-2 text-center font-mono-num text-[10px] uppercase ${
                       d === today ? 'font-bold text-[var(--fg)]' : 'text-[var(--fg-muted)]'
                     }`}
                   >
-                    <div>{formatDDMM(d)}</div>
+                    <div>{WEEKDAY_LABELS[idx]}</div>
+                    <div className="text-[9px] opacity-75">{formatDDMM(d)}</div>
                   </th>
                 ))}
                 <th className="py-2.5 px-3 text-right font-mono-num text-[10px] uppercase text-[var(--fg-muted)]">
                   Streak
                 </th>
-                <th className="w-10" />
+                <th className="w-14" />
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border)]">
-              {habits.length === 0 ? (
+              {activeHabits.length === 0 ? (
                 <tr>
                   <td
                     colSpan={10}
                     className="py-10 text-center text-xs text-[var(--fg-muted)]"
                   >
-                    No habits yet. Add your first habit above.
+                    No active habits yet. Add one above.
                   </td>
                 </tr>
               ) : (
-                habits.map((h) => (
+                activeHabits.map((h) => (
                   <tr key={h.id} className="hover:bg-[var(--surface)]">
                     <td className="py-3 px-4 text-sm font-medium">{h.name}</td>
-                    {last7.map((d) => {
+                    {weekDays.map((d) => {
                       const done = completedSet.has(`${h.id}:${d}`);
+                      const isFuture = d > today;
                       return (
                         <td key={d} className="py-2 px-2 text-center">
                           <button
                             type="button"
+                            disabled={isFuture}
                             onClick={() => handleToggle(h.id, d)}
-                            aria-label={`${h.name} on ${d}`}
-                            className={`w-7 h-7 mx-auto border flex items-center justify-center cursor-pointer transition-colors ${
-                              done
-                                ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
-                                : 'border-[var(--border)] hover:border-[var(--border-strong)]'
+                            aria-label={`${h.name} on ${formatDDMMYYYY(d)}`}
+                            className={`w-7 h-7 mx-auto border flex items-center justify-center transition-colors ${
+                              isFuture
+                                ? 'border-[var(--border)] opacity-25 cursor-not-allowed'
+                                : done
+                                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] cursor-pointer'
+                                  : 'border-[var(--border)] hover:border-[var(--border-strong)] cursor-pointer'
                             }`}
                           >
                             {done && <Check className="w-3.5 h-3.5" />}
@@ -227,11 +303,12 @@ export function TrackerView({
                     <td className="py-3 px-2 text-right">
                       <button
                         type="button"
-                        onClick={() => handleDeleteHabit(h.id)}
-                        aria-label={`Delete ${h.name}`}
+                        onClick={() => handleArchiveHabit(h.id, true)}
+                        title="Archive / end habit (keeps past consistency history)"
+                        aria-label={`Archive ${h.name}`}
                         className="p-1 text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Archive className="w-3.5 h-3.5" />
                       </button>
                     </td>
                   </tr>
@@ -240,11 +317,55 @@ export function TrackerView({
             </tbody>
           </table>
         </div>
+
+        {/* Archived / Ended Habits Footer */}
+        {archivedHabits.length > 0 && (
+          <div className="border-t border-[var(--border)] px-4 py-2.5 bg-[var(--surface)]">
+            <button
+              type="button"
+              onClick={() => setShowArchived((v) => !v)}
+              className="font-mono-num text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+            >
+              {showArchived ? 'Hide' : 'Show'} archived habits ({archivedHabits.length}) — past history preserved
+            </button>
+
+            {showArchived && (
+              <div className="mt-2.5 space-y-1.5">
+                {archivedHabits.map((h) => (
+                  <div
+                    key={h.id}
+                    className="flex items-center justify-between border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+                  >
+                    <span className="text-[var(--fg-muted)] line-through">{h.name}</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleArchiveHabit(h.id, false)}
+                        className="inline-flex items-center gap-1 border border-[var(--border)] px-2 py-0.5 text-[11px] hover:border-[var(--border-strong)] cursor-pointer"
+                      >
+                        <ArchiveRestore className="w-3 h-3" /> Restore
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteHabit(h.id)}
+                        title="Permanently delete habit and its logs"
+                        aria-label={`Permanently delete ${h.name}`}
+                        className="p-1 text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Bottom 2-col: 28-Day Monochrome Heatmap + Daily Check-in */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* 28-Day Consistency Heatmap */}
+        {/* 28-Day Consistency Heatmap (preserves archived habit history!) */}
         <section className="lg:col-span-5 border border-[var(--border)] bg-[var(--bg)] p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-semibold uppercase tracking-wider">
@@ -257,9 +378,9 @@ export function TrackerView({
 
           <div className="grid grid-cols-7 gap-2">
             {last28.map((d) => {
-              const total = habits.length || 1;
-              const count = habits.filter((h) => completedSet.has(`${h.id}:${d}`)).length;
-              const ratio = count / total;
+              const count = completedCountByDate.get(d) ?? 0;
+              const denom = Math.max(activeHabits.length, count, 1);
+              const ratio = count / denom;
               const opacity =
                 count === 0 ? 0.06 : ratio < 0.4 ? 0.25 : ratio < 0.75 ? 0.55 : 1;
               const isSelected = d === selectedDate;
@@ -268,7 +389,7 @@ export function TrackerView({
                   key={d}
                   type="button"
                   onClick={() => setSelectedDate(d)}
-                  title={`${formatDDMMYYYY(d)}: ${count}/${habits.length} habits`}
+                  title={`${formatDDMMYYYY(d)}: ${count} habit${count === 1 ? '' : 's'} completed`}
                   className={`aspect-square border flex flex-col items-center justify-center cursor-pointer transition-transform ${
                     isSelected
                       ? 'border-[var(--border-strong)] ring-1 ring-[var(--border-strong)]'
