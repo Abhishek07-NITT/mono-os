@@ -18,17 +18,29 @@ AVAILABLE_MODELS = [
     "gemma-4-26b-a4b-it",
 ]
 
-# Strictly 1-call JSON output schema (Code/Plan Mode)
+# Adaptive Multi-Call Plan Mode JSON schema (1 call for normal tasks, 2-3 calls when deeper data or self-correction is needed)
 PLAN_RESPONSE_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
         "reply": {
             "type": "string",
-            "description": "Concise response to the user in dd/mm/yyyy date format summarizing what was done or answering their question.",
+            "description": "Concise response to the user in dd/mm/yyyy date format summarizing what was done or answering their question. Leave empty if requesting fetch_data first.",
+        },
+        "fetch_data": {
+            "type": "array",
+            "description": "Optional read-only data requests to load full details (e.g. full note content, all events across years, archived todos, full daily logs) BEFORE executing actions or answering. Leave empty [] if the snapshot already has everything needed.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "args_json": {"type": "string"},
+                },
+                "required": ["query", "args_json"],
+            },
         },
         "actions": {
             "type": "array",
-            "description": "Ordered list of workspace actions to execute immediately. Empty array if the user only asked a question.",
+            "description": "Ordered list of workspace write actions to execute immediately. Leave empty [] when requesting fetch_data or answering a read-only question.",
             "items": {
                 "type": "object",
                 "properties": {
@@ -42,8 +54,17 @@ PLAN_RESPONSE_SCHEMA: Dict[str, Any] = {
             },
         },
     },
-    "required": ["reply", "actions"],
+    "required": ["reply", "fetch_data", "actions"],
 }
+
+FETCH_DATA_CATALOG_PROMPT = """Available `fetch_data` read queries (use when you need full data not in the compact snapshot; returns data in a second call before acting):
+- note_content: {"note_id"?: int, "title"?: str} -> full Markdown content of a note
+- all_events: {"start_date"?: "YYYY-MM-DD", "end_date"?: "YYYY-MM-DD", "calendar_name"?: str} -> all calendar events across any years
+- all_todos: {"include_archived"?: bool} -> complete list of all todos including soft-deleted/archived history
+- all_daily_logs: {"start_date"?: "YYYY-MM-DD", "end_date"?: "YYYY-MM-DD"} -> all daily mood/energy/focus/reflection logs
+- all_focus_sessions: {"start_date"?: "YYYY-MM-DD", "end_date"?: "YYYY-MM-DD"} -> all Focus Forest planted trees & durations
+- full_scratchpad: {} -> full untruncated scratchpad text
+"""
 
 TOOL_CATALOG_PROMPT = """Available actions (pass arguments as a JSON object string in `args_json`; dates in args MUST be YYYY-MM-DD):
 - create_calendar: {"name": str, "style"?: "solid"|"outline"|"striped"|"muted" (optionally with color suffix :crimson|:amber|:emerald|:cobalt|:violet|:rose, e.g. "solid:emerald")}
@@ -642,6 +663,121 @@ def execute_tool(
     return {"error": f"Unknown tool: {name}"}, f"Unknown tool: {name}"
 
 
+def execute_fetch_query(db: Session, query_name: str, args: Dict[str, Any]) -> Any:
+    """Executes an on-demand read query for full details before the AI acts or answers."""
+    if query_name == "note_content":
+        note = None
+        if args.get("note_id"):
+            note = db.query(models.Note).filter(models.Note.id == int(args["note_id"])).first()
+        elif args.get("title"):
+            note = (
+                db.query(models.Note)
+                .filter(models.Note.title.ilike(f"%{str(args['title']).strip()}%"))
+                .first()
+            )
+        if not note:
+            return {"error": "Note not found"}
+        return {
+            "id": note.id,
+            "title": note.title,
+            "folder": note.folder,
+            "pinned": note.pinned,
+            "content": note.content,
+            "updated_at": note.updated_at.isoformat(),
+        }
+
+    if query_name == "all_events":
+        q = db.query(models.CalendarEvent)
+        if args.get("start_date"):
+            q = q.filter(models.CalendarEvent.date >= args["start_date"])
+        if args.get("end_date"):
+            q = q.filter(models.CalendarEvent.date <= args["end_date"])
+        if args.get("calendar_name"):
+            cal = (
+                db.query(models.Calendar)
+                .filter(models.Calendar.name.ilike(f"%{str(args['calendar_name']).strip()}%"))
+                .first()
+            )
+            if cal:
+                q = q.filter(models.CalendarEvent.calendar_id == cal.id)
+        evs = q.order_by(models.CalendarEvent.date.asc(), models.CalendarEvent.start_time.asc()).limit(500).all()
+        return [
+            {
+                "id": e.id,
+                "calendar_id": e.calendar_id,
+                "title": e.title,
+                "date": e.date,
+                "start_time": e.start_time,
+                "end_time": e.end_time,
+                "all_day": e.all_day,
+                "notes": e.notes,
+            }
+            for e in evs
+        ]
+
+    if query_name == "all_todos":
+        q = db.query(models.Todo)
+        if not args.get("include_archived", True):
+            q = q.filter(models.Todo.deleted_at.is_(None))
+        tds = q.order_by(models.Todo.id.desc()).limit(500).all()
+        return [
+            {
+                "id": t.id,
+                "title": t.title,
+                "completed": t.completed,
+                "priority": t.priority,
+                "due_date": t.due_date,
+                "tag": t.tag,
+                "notes": t.notes,
+                "archived": t.deleted_at is not None,
+            }
+            for t in tds
+        ]
+
+    if query_name == "all_daily_logs":
+        q = db.query(models.DailyLog)
+        if args.get("start_date"):
+            q = q.filter(models.DailyLog.date >= args["start_date"])
+        if args.get("end_date"):
+            q = q.filter(models.DailyLog.date <= args["end_date"])
+        logs = q.order_by(models.DailyLog.date.desc()).limit(365).all()
+        return [
+            {
+                "date": l.date,
+                "mood": l.mood,
+                "energy": l.energy,
+                "focus_minutes": l.focus_minutes,
+                "highlight": l.highlight,
+                "reflection": l.reflection,
+            }
+            for l in logs
+        ]
+
+    if query_name == "all_focus_sessions":
+        q = db.query(models.FocusSession)
+        if args.get("start_date"):
+            q = q.filter(models.FocusSession.date >= args["start_date"])
+        if args.get("end_date"):
+            q = q.filter(models.FocusSession.date <= args["end_date"])
+        sess = q.order_by(models.FocusSession.completed_at.desc()).limit(500).all()
+        return [
+            {
+                "id": s.id,
+                "date": s.date,
+                "duration_minutes": s.duration_minutes,
+                "plant_type": s.plant_type,
+                "label": s.label,
+            }
+            for s in sess
+        ]
+
+    if query_name == "full_scratchpad":
+        pad = db.query(models.Scratchpad).filter(models.Scratchpad.id == 1).first()
+        return {"content": pad.content if pad else ""}
+
+    return {"error": f"Unknown fetch query: {query_name}"}
+
+
 def _parse_plan_json(raw_text: str) -> Dict[str, Any]:
     text = raw_text.strip()
     # Strip optional markdown code fences if a model wraps JSON
@@ -664,9 +800,10 @@ def run_chat_turn(
     history: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """
-    Single-call Code/Plan Mode with persistent conversation memory:
-    Injects live workspace snapshot + recent conversation history into context and gets back
-    {reply, actions[]} in ONE Gemini API call, then executes all actions locally.
+    Adaptive Multi-Call Plan Mode (1 to 3 calls max):
+    - Simple prompts finish in 1 call using the injected compact snapshot.
+    - Complex prompts can request `fetch_data` (Call 1 -> fetch full DB details -> Call 2 execute/answer).
+    - If any action fails, automatically runs a self-correction call with the exact error so mistakes are recovered cleanly.
     """
     api_key, _, model = get_ai_config(db)
     if not api_key:
@@ -684,18 +821,22 @@ def run_chat_turn(
     system_instruction = (
         f"You are MONO AI, the embedded personal assistant inside the user's single-user productivity OS.\n"
         f"Today's date is {today_dmy} (ISO: {today_iso}).\n\n"
-        f"You operate in 1-CALL PLAN MODE: respond with a JSON object containing:\n"
+        f"You operate in ADAPTIVE MULTI-CALL PLAN MODE. Always respond with a JSON object:\n"
         f'  - "reply": concise confirmation or answer (ALWAYS format dates for the user as dd/mm/yyyy).\n'
-        f'  - "actions": ordered list of workspace actions to execute right now (empty [] for read-only questions).\n'
-        f"Remember and use the [CONVERSATION_HISTORY] below when the user refers to earlier messages.\n"
-        f"You may batch as many actions as needed in a single turn. If you create a calendar and add or move events to it in the same turn, ALWAYS pass `calendar_name` (never guess `calendar_id`) on `create_event` and `update_event` so it resolves automatically.\n"
-        f"For multi-day events, use a single `create_event` with `date` and `end_date`.\n\n"
+        f'  - "fetch_data": optional array of read queries if you need full data NOT in the compact snapshot (e.g. full note content, full multi-year events, archived todos, full daily reflections). Leave [] if snapshot is enough.\n'
+        f'  - "actions": ordered list of write actions to execute now. Leave [] if requesting fetch_data first or only answering a question.\n'
+        f"Rules:\n"
+        f"- Remember and use [CONVERSATION_HISTORY] when the user refers to earlier messages.\n"
+        f"- Never guess IDs or note contents — use `fetch_data` first whenever you are unsure or need full content.\n"
+        f"- When creating a calendar and adding/moving events to it in the same turn, ALWAYS pass `calendar_name` (never guess `calendar_id`).\n"
+        f"- For multi-day events, use a single `create_event` with `date` and `end_date`.\n\n"
+        f"{FETCH_DATA_CATALOG_PROMPT}\n"
         f"{TOOL_CATALOG_PROMPT}"
     )
 
     history_block = ""
     if history:
-        recent = history[-16:]  # last 16 turns for crisp, low-token memory
+        recent = history[-16:]
         lines = []
         for item in recent:
             role_label = "User" if item.get("role") == "user" else "Assistant"
@@ -709,99 +850,147 @@ def run_chat_turn(
                 + "\n[/CONVERSATION_HISTORY]\n\n"
             )
 
-    user_payload = (
+    current_input = (
         f"[LIVE_WORKSPACE_SNAPSHOT]\n{json.dumps(snapshot, separators=(',', ':'))}\n"
         f"[/LIVE_WORKSPACE_SNAPSHOT]\n\n"
         f"{history_block}"
         f"User prompt: {message}"
     )
 
-    interaction_kwargs: Dict[str, Any] = {
-        "model": model,
-        "input": user_payload,
-        "system_instruction": system_instruction,
-        "response_format": {
-            "type": "text",
-            "mime_type": "application/json",
-            "schema": PLAN_RESPONSE_SCHEMA,
-        },
-    }
-    if previous_interaction_id:
-        interaction_kwargs["previous_interaction_id"] = previous_interaction_id
-
-    # Strictly 1 Gemini API call per user prompt (gracefully retry without previous_interaction_id if expired)
-    try:
-        interaction = client.interactions.create(**interaction_kwargs)
-    except Exception:
-        if "previous_interaction_id" in interaction_kwargs:
-            interaction_kwargs.pop("previous_interaction_id", None)
-            interaction = client.interactions.create(**interaction_kwargs)
-        else:
-            raise
-
-    usage = getattr(interaction, "usage", None)
-    total_tokens = getattr(usage, "total_tokens", None) if usage else None
-
-    raw_text = (getattr(interaction, "output_text", None) or "").strip()
-    plan = _parse_plan_json(raw_text)
-
-    reply_text = str(plan.get("reply") or "").strip()
-    planned_actions = plan.get("actions") or []
+    api_calls = 0
+    total_tokens = 0
     executed: List[Dict[str, Any]] = []
-    failures: List[str] = []
     batch_ctx: Dict[str, Any] = {}
+    last_interaction_id = previous_interaction_id
+    reply_text = ""
 
-    for item in planned_actions:
-        if not isinstance(item, dict):
-            continue
-        tool_name = str(item.get("tool") or "").strip()
-        if not tool_name:
-            continue
-
-        raw_args = item.get("args_json")
-        if isinstance(raw_args, str):
-            try:
-                fn_args = json.loads(raw_args) if raw_args.strip() else {}
-            except Exception as exc:
-                executed.append(
-                    {"tool": tool_name, "summary": f"Invalid args JSON: {exc}", "ok": False}
-                )
-                failures.append(f"{tool_name}: invalid JSON arguments")
-                continue
-        elif isinstance(item.get("args"), dict):
-            fn_args = item["args"]
-        else:
-            fn_args = {}
-
+    def _call_model(prompt_text: str, prev_id: Optional[str]):
+        nonlocal api_calls, total_tokens
+        kwargs: Dict[str, Any] = {
+            "model": model,
+            "input": prompt_text,
+            "system_instruction": system_instruction,
+            "response_format": {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": PLAN_RESPONSE_SCHEMA,
+            },
+        }
+        if prev_id:
+            kwargs["previous_interaction_id"] = prev_id
         try:
-            res, summary = execute_tool(db, tool_name, fn_args, batch_ctx=batch_ctx)
-            ok = "error" not in res
-            if not ok:
-                failures.append(summary)
-        except Exception as exc:
-            db.rollback()
-            summary = f"{tool_name} failed: {exc}"
-            ok = False
-            failures.append(summary)
+            resp = client.interactions.create(**kwargs)
+        except Exception:
+            if "previous_interaction_id" in kwargs:
+                kwargs.pop("previous_interaction_id", None)
+                resp = client.interactions.create(**kwargs)
+            else:
+                raise
+        api_calls += 1
+        usage = getattr(resp, "usage", None)
+        t = getattr(usage, "total_tokens", None) if usage else None
+        if isinstance(t, int):
+            total_tokens += t
+        return resp
 
-        executed.append({"tool": tool_name, "summary": summary, "ok": ok})
+    # Up to 3 adaptive rounds: (1) plan or fetch_data, (2) execute with fetched data, (3) self-correct if any action failed
+    for round_idx in range(3):
+        interaction = _call_model(current_input, last_interaction_id)
+        last_interaction_id = getattr(interaction, "id", last_interaction_id)
+        raw_text = (getattr(interaction, "output_text", None) or "").strip()
+        plan = _parse_plan_json(raw_text)
 
-    if failures:
-        reply_text = (
-            f"{reply_text}\n\nNote: Some actions failed ({'; '.join(failures)})."
-            if reply_text
-            else f"Some actions failed: {'; '.join(failures)}"
-        )
-    elif not reply_text:
+        reply_text = str(plan.get("reply") or "").strip()
+        fetch_reqs = plan.get("fetch_data") or []
+        planned_actions = plan.get("actions") or []
+
+        # Step A: If AI requested deeper data and hasn't exhausted rounds, fetch it and loop
+        if fetch_reqs and not planned_actions and round_idx < 2:
+            fetched_bundle = []
+            for req in fetch_reqs:
+                if not isinstance(req, dict):
+                    continue
+                qname = str(req.get("query") or "").strip()
+                raw_qargs = req.get("args_json")
+                try:
+                    qargs = json.loads(raw_qargs) if isinstance(raw_qargs, str) and raw_qargs.strip() else {}
+                except Exception:
+                    qargs = {}
+                data = execute_fetch_query(db, qname, qargs)
+                fetched_bundle.append({"query": qname, "args": qargs, "data": data})
+
+            current_input = (
+                f"[FETCHED_DATA]\n{json.dumps(fetched_bundle, separators=(',', ':'))}\n[/FETCHED_DATA]\n\n"
+                f"Now complete the user's request accurately using this data. Set `fetch_data` to []."
+            )
+            continue
+
+        # Step B: Execute all planned write actions
+        round_failures: List[str] = []
+        for item in planned_actions:
+            if not isinstance(item, dict):
+                continue
+            tool_name = str(item.get("tool") or "").strip()
+            if not tool_name:
+                continue
+
+            raw_args = item.get("args_json")
+            if isinstance(raw_args, str):
+                try:
+                    fn_args = json.loads(raw_args) if raw_args.strip() else {}
+                except Exception as exc:
+                    executed.append(
+                        {"tool": tool_name, "summary": f"Invalid args JSON: {exc}", "ok": False}
+                    )
+                    round_failures.append(f"{tool_name}: invalid JSON arguments ({exc})")
+                    continue
+            elif isinstance(item.get("args"), dict):
+                fn_args = item["args"]
+            else:
+                fn_args = {}
+
+            try:
+                res, summary = execute_tool(db, tool_name, fn_args, batch_ctx=batch_ctx)
+                ok = "error" not in res
+                if not ok:
+                    round_failures.append(f"{tool_name}: {summary}")
+            except Exception as exc:
+                db.rollback()
+                summary = f"{tool_name} failed: {exc}"
+                ok = False
+                round_failures.append(summary)
+
+            executed.append({"tool": tool_name, "summary": summary, "ok": ok})
+
+        # Step C: If any action failed and we have a round left, auto self-correct with fresh snapshot!
+        if round_failures and round_idx < 2:
+            fresh_snapshot = build_compact_snapshot(db)
+            current_input = (
+                f"[ACTION_ERRORS]\n{json.dumps(round_failures)}\n[/ACTION_ERRORS]\n\n"
+                f"[FRESH_WORKSPACE_SNAPSHOT]\n{json.dumps(fresh_snapshot, separators=(',', ':'))}\n[/FRESH_WORKSPACE_SNAPSHOT]\n\n"
+                f"Fix ONLY the failed action(s) above without repeating already-succeeded actions. Set `fetch_data` to []."
+            )
+            continue
+
+        # All done!
+        if round_failures:
+            reply_text = (
+                f"{reply_text}\n\nNote: Some actions could not be completed ({'; '.join(round_failures)})."
+                if reply_text
+                else f"Some actions could not be completed: {'; '.join(round_failures)}"
+            )
+        break
+
+    if not reply_text:
         reply_text = "Done." if executed else "I didn't receive a response."
 
     return {
         "reply": reply_text,
-        "interaction_id": getattr(interaction, "id", None),
+        "interaction_id": last_interaction_id,
         "actions": executed,
         "model": model,
-        "api_calls": 1,
-        "total_tokens": total_tokens,
+        "api_calls": api_calls,
+        "total_tokens": total_tokens or None,
     }
 
 
