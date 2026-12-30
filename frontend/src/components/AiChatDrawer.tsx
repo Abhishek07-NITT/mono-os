@@ -68,6 +68,7 @@ export function AiChatDrawer({
     loadStoredInteractionId
   );
   const bottomRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
@@ -231,7 +232,8 @@ export function AiChatDrawer({
           const res = await api.transcribeAudio(base64, mime);
           const spoken = res.text.trim();
           if (spoken) {
-            await sendPrompt(spoken);
+            setInput((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
+            window.setTimeout(() => textareaRef.current?.focus(), 0);
           } else {
             setMessages((prev) => [
               ...prev,
@@ -431,12 +433,13 @@ export function AiChatDrawer({
               Listening... {Math.floor(recordSecs / 60)}:
               {String(recordSecs % 60).padStart(2, '0')}
             </span>
-            <span className="text-[10px] text-[var(--fg-muted)]">Click stop to send</span>
+            <span className="text-[10px] text-[var(--fg-muted)]">Click stop to transcribe</span>
           </div>
         )}
 
         <div className="flex items-end gap-1.5 border border-[var(--border-strong)] bg-[var(--bg)] p-2">
           <textarea
+            ref={textareaRef}
             rows={2}
             value={input}
             onChange={(e) => setInput(e.target.value)}

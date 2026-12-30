@@ -3,7 +3,6 @@ import type {
   AuthStatus,
   Calendar,
   CalendarEvent,
-  CalendarStyle,
   ChatResponse,
   DailyLog,
   FocusSession,
@@ -47,7 +46,7 @@ export const api = {
 
   // Calendars
   getCalendars: () => request<Calendar[]>('/api/calendars'),
-  createCalendar: (data: { name: string; style: CalendarStyle; visible?: boolean }) =>
+  createCalendar: (data: { name: string; style: string; visible?: boolean }) =>
     request<Calendar>('/api/calendars', { method: 'POST', body: JSON.stringify(data) }),
   updateCalendar: (id: number, data: Partial<Pick<Calendar, 'name' | 'style' | 'visible'>>) =>
     request<Calendar>(`/api/calendars/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),

@@ -19,6 +19,7 @@ import type {
   NavSection,
   Todo,
 } from '../types';
+import { getCalendarPillProps } from '../utils/calendarColors';
 import { formatReadableDate, todayISO } from '../utils/dates';
 
 interface TodayViewProps {
@@ -178,11 +179,12 @@ export function TodayView({
               ) : (
                 todayEvents.map((ev) => {
                   const cal = calMap.get(ev.calendar_id);
-                  const styleClass = `cal-pill-${cal?.style ?? 'solid'}`;
+                  const pill = getCalendarPillProps(cal?.style);
                   return (
                     <div
                       key={ev.id}
-                      className={`px-3 py-2 flex items-center justify-between gap-2 ${styleClass}`}
+                      style={pill.style}
+                      className={`px-3 py-2 flex items-center justify-between gap-2 ${pill.className}`}
                     >
                       <div className="min-w-0">
                         <div className="text-sm font-medium truncate">{ev.title}</div>

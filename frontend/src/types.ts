@@ -3,7 +3,8 @@ export type CalendarStyle = 'solid' | 'outline' | 'striped' | 'muted';
 export interface Calendar {
   id: number;
   name: string;
-  style: CalendarStyle;
+  /** Stored as "solid" or "solid:cobalt", "outline:emerald", etc. */
+  style: string;
   visible: boolean;
   created_at: string;
 }

@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Layers,
+  Pencil,
   Plus,
   Square,
   Trash2,
@@ -11,6 +12,13 @@ import { api } from '../api';
 import { DateInput } from '../components/DateInput';
 import { ModalDialog } from '../components/ModalDialog';
 import type { Calendar, CalendarEvent, CalendarStyle } from '../types';
+import {
+  CALENDAR_COLORS,
+  encodeCalendarStyle,
+  getCalendarPillProps,
+  parseCalendarStyle,
+  type CalendarColorId,
+} from '../utils/calendarColors';
 import {
   buildMonthGrid,
   formatMonthYear,
@@ -46,8 +54,10 @@ export function CalendarView({ calendars, events, onRefresh }: CalendarViewProps
 
   // Modals
   const [newCalOpen, setNewCalOpen] = useState(false);
+  const [editingCal, setEditingCal] = useState<Calendar | null>(null);
   const [calName, setCalName] = useState('');
   const [calStyle, setCalStyle] = useState<CalendarStyle>('solid');
+  const [calColor, setCalColor] = useState<CalendarColorId>('mono');
 
   const [eventModalOpen, setEventModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
@@ -126,17 +136,43 @@ export function CalendarView({ calendars, events, onRefresh }: CalendarViewProps
     setEventModalOpen(true);
   };
 
+  const openCreateCalendar = () => {
+    setEditingCal(null);
+    setCalName('');
+    setCalStyle('solid');
+    setCalColor('mono');
+    setNewCalOpen(true);
+  };
+
+  const openEditCalendar = (cal: Calendar) => {
+    const parsed = parseCalendarStyle(cal.style);
+    setEditingCal(cal);
+    setCalName(cal.name);
+    setCalStyle(parsed.pattern);
+    setCalColor(parsed.color);
+    setNewCalOpen(true);
+  };
+
   const handleSaveCalendar = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!calName.trim()) return;
-    const created = await api.createCalendar({
-      name: calName.trim(),
-      style: calStyle,
-      visible: true,
-    });
+    const encoded = encodeCalendarStyle(calStyle, calColor);
+    if (editingCal) {
+      await api.updateCalendar(editingCal.id, {
+        name: calName.trim(),
+        style: encoded,
+      });
+    } else {
+      const created = await api.createCalendar({
+        name: calName.trim(),
+        style: encoded,
+        visible: true,
+      });
+      if (viewMode === 'separate') setActiveCalendarId(created.id);
+    }
     setCalName('');
+    setEditingCal(null);
     setNewCalOpen(false);
-    if (viewMode === 'separate') setActiveCalendarId(created.id);
     await onRefresh();
   };
 
@@ -245,7 +281,7 @@ export function CalendarView({ calendars, events, onRefresh }: CalendarViewProps
               </span>
               <button
                 type="button"
-                onClick={() => setNewCalOpen(true)}
+                onClick={openCreateCalendar}
                 className="inline-flex items-center gap-1 text-xs hover:underline cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> New
@@ -258,6 +294,7 @@ export function CalendarView({ calendars, events, onRefresh }: CalendarViewProps
                   viewMode === 'separate' && effectiveSeparateId === cal.id;
                 const isActive =
                   viewMode === 'combined' ? cal.visible : isSelectedSeparate;
+                const swatch = getCalendarPillProps(cal.style);
                 return (
                   <div
                     key={cal.id}
@@ -279,7 +316,8 @@ export function CalendarView({ calendars, events, onRefresh }: CalendarViewProps
                       className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
                     >
                       <span
-                        className={`w-4 h-4 shrink-0 cal-pill-${cal.style} ${
+                        style={swatch.style}
+                        className={`w-4 h-4 shrink-0 ${swatch.className} ${
                           isActive ? 'opacity-100' : 'opacity-25'
                         }`}
                       />
@@ -292,16 +330,27 @@ export function CalendarView({ calendars, events, onRefresh }: CalendarViewProps
                       </span>
                     </button>
 
-                    {calendars.length > 1 && (
+                    <div className="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleDeleteCalendar(cal)}
-                        aria-label={`Delete ${cal.name} calendar`}
+                        onClick={() => openEditCalendar(cal)}
+                        aria-label={`Edit ${cal.name} calendar`}
+                        title="Edit color & style"
                         className="p-1 text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Pencil className="w-3 h-3" />
                       </button>
-                    )}
+                      {calendars.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCalendar(cal)}
+                          aria-label={`Delete ${cal.name} calendar`}
+                          className="p-1 text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -336,14 +385,14 @@ export function CalendarView({ calendars, events, onRefresh }: CalendarViewProps
               ) : (
                 selectedDayEvents.map((ev) => {
                   const cal = calMap.get(ev.calendar_id);
+                  const pill = getCalendarPillProps(cal?.style);
                   return (
                     <button
                       key={ev.id}
                       type="button"
                       onClick={() => openEditEvent(ev)}
-                      className={`w-full text-left px-3 py-2 cursor-pointer transition-opacity hover:opacity-85 cal-pill-${
-                        cal?.style ?? 'solid'
-                      }`}
+                      style={pill.style}
+                      className={`w-full text-left px-3 py-2 cursor-pointer transition-opacity hover:opacity-85 ${pill.className}`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold truncate">{ev.title}</span>
@@ -447,6 +496,7 @@ export function CalendarView({ calendars, events, onRefresh }: CalendarViewProps
                   <div className="space-y-1">
                     {dayEvents.slice(0, 3).map((ev) => {
                       const cal = calMap.get(ev.calendar_id);
+                      const pill = getCalendarPillProps(cal?.style);
                       return (
                         <div
                           key={ev.id}
@@ -454,9 +504,8 @@ export function CalendarView({ calendars, events, onRefresh }: CalendarViewProps
                             e.stopPropagation();
                             openEditEvent(ev);
                           }}
-                          className={`px-1.5 py-0.5 text-[10px] truncate cal-pill-${
-                            cal?.style ?? 'solid'
-                          }`}
+                          style={pill.style}
+                          className={`px-1.5 py-0.5 text-[10px] truncate ${pill.className}`}
                           title={`${ev.title} (${cal?.name ?? ''})`}
                         >
                           {!ev.all_day && ev.start_time ? `${ev.start_time} ` : ''}
@@ -477,11 +526,11 @@ export function CalendarView({ calendars, events, onRefresh }: CalendarViewProps
         </div>
       </div>
 
-      {/* Create Calendar Modal */}
+      {/* Create / Edit Calendar Modal */}
       <ModalDialog
         open={newCalOpen}
         onClose={() => setNewCalOpen(false)}
-        title="New Calendar"
+        title={editingCal ? 'Edit Calendar' : 'New Calendar'}
       >
         <form onSubmit={handleSaveCalendar} className="space-y-4">
           <div>
@@ -501,24 +550,65 @@ export function CalendarView({ calendars, events, onRefresh }: CalendarViewProps
 
           <div>
             <label className="block text-xs font-medium uppercase tracking-wider mb-1.5">
-              Monochrome Style
+              Color (7 Options)
+            </label>
+            <div className="grid grid-cols-7 gap-1.5">
+              {CALENDAR_COLORS.map((c) => {
+                const selected = calColor === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setCalColor(c.id)}
+                    title={c.label}
+                    aria-label={c.label}
+                    className={`flex flex-col items-center gap-1 border py-2 px-1 cursor-pointer transition-colors ${
+                      selected
+                        ? 'border-[var(--border-strong)] bg-[var(--surface-hover)]'
+                        : 'border-[var(--border)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    <span
+                      className="w-4 h-4 block border border-[var(--border)]"
+                      style={{ backgroundColor: c.hex }}
+                    />
+                    <span className="font-mono-num text-[9px] text-[var(--fg-muted)]">
+                      {c.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium uppercase tracking-wider mb-1.5">
+              Pattern Style
             </label>
             <div className="grid grid-cols-2 gap-2">
-              {STYLE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setCalStyle(opt.value)}
-                  className={`flex items-center gap-2.5 border px-3 py-2 text-xs cursor-pointer ${
-                    calStyle === opt.value
-                      ? 'border-[var(--border-strong)] bg-[var(--surface-hover)] font-semibold'
-                      : 'border-[var(--border)]'
-                  }`}
-                >
-                  <span className={`w-4 h-4 cal-pill-${opt.value}`} />
-                  <span>{opt.label}</span>
-                </button>
-              ))}
+              {STYLE_OPTIONS.map((opt) => {
+                const preview = getCalendarPillProps(
+                  encodeCalendarStyle(opt.value, calColor)
+                );
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setCalStyle(opt.value)}
+                    className={`flex items-center gap-2.5 border px-3 py-2 text-xs cursor-pointer ${
+                      calStyle === opt.value
+                        ? 'border-[var(--border-strong)] bg-[var(--surface-hover)] font-semibold'
+                        : 'border-[var(--border)]'
+                    }`}
+                  >
+                    <span
+                      style={preview.style}
+                      className={`w-4 h-4 ${preview.className}`}
+                    />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -534,7 +624,7 @@ export function CalendarView({ calendars, events, onRefresh }: CalendarViewProps
               type="submit"
               className="bg-[var(--accent)] text-[var(--accent-fg)] px-4 py-1.5 text-xs font-medium cursor-pointer"
             >
-              Create Calendar
+              {editingCal ? 'Save Changes' : 'Create Calendar'}
             </button>
           </div>
         </form>
