@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -6,7 +7,7 @@ from typing import List, Optional
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -892,9 +893,22 @@ if _PUBLIC_DIR.is_dir():
     if _ASSETS_DIR.is_dir():
         app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="assets")
 
+    _INDEX_FILE = _PUBLIC_DIR / "index.html"
+    _INDEX_HTML = _INDEX_FILE.read_text(encoding="utf-8") if _INDEX_FILE.is_file() else ""
+    _INDEX_ETAG = f'"{hashlib.sha256(_INDEX_HTML.encode("utf-8")).hexdigest()[:16]}"'
+
+    def _index_response() -> HTMLResponse:
+        return HTMLResponse(
+            content=_INDEX_HTML,
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "ETag": _INDEX_ETAG,
+            },
+        )
+
     @app.get("/")
     def serve_root():
-        return FileResponse(str(_PUBLIC_DIR / "index.html"))
+        return _index_response()
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):
@@ -903,4 +917,4 @@ if _PUBLIC_DIR.is_dir():
         candidate = _PUBLIC_DIR / full_path
         if full_path and candidate.is_file():
             return FileResponse(str(candidate))
-        return FileResponse(str(_PUBLIC_DIR / "index.html"))
+        return _index_response()
